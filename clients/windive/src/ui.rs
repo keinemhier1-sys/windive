@@ -123,8 +123,6 @@ const TALK_LANGUAGE: &str = "de";
 // Edit-control messages and the window colour index (Win32_UI_Controls and
 // Gdi would pull in a whole feature for three numbers).
 const EM_SETSEL: u32 = 0x00B1;
-const EM_REPLACESEL: u32 = 0x00C2;
-const COLOR_WINDOW: isize = 5;
 
 /// Windive's own brain port, apart from Freefall's 8765, so a brain started
 /// by hand with another model never answers Windive's tasks.
@@ -135,9 +133,7 @@ const TASK_SECONDS: u64 = 180;
 struct State {
     main: isize,
     popup: isize,
-    label: isize,
     input: isize,
-    output: isize,
     mode: Mode,
     /// The last app in front that is not Windive (or the shell).
     last_app: Option<String>,
@@ -158,9 +154,7 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State {
     main: 0,
     popup: 0,
-    label: 0,
     input: 0,
-    output: 0,
     mode: Mode::DryRun,
     last_app: None,
     target: None,
@@ -262,7 +256,6 @@ pub fn run() {
             lpfnWndProc: Some(popup_proc),
             hInstance: instance.into(),
             lpszClassName: w!("WindivePopup"),
-            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH((COLOR_WINDOW + 1) as *mut _),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             ..Default::default()
         };
@@ -328,7 +321,7 @@ pub fn run() {
 }
 
 unsafe fn create_popup(instance: windows::Win32::Foundation::HINSTANCE) {
-    let (w, h) = (scale(620), scale(360));
+    let (w, h) = (scale(460), scale(580));
     let mut work = RECT::default();
     // SAFETY: valid out pointer.
     unsafe {
@@ -347,7 +340,7 @@ unsafe fn create_popup(instance: windows::Win32::Foundation::HINSTANCE) {
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             w!("WindivePopup"),
             w!("Windive"),
-            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            WS_POPUP | WS_CLIPCHILDREN,
             x,
             y,
             w,
@@ -359,9 +352,6 @@ unsafe fn create_popup(instance: windows::Win32::Foundation::HINSTANCE) {
         )
         .expect("popup");
         let font = ui_font();
-        let mut client = RECT::default();
-        let _ = GetClientRect(popup, &mut client);
-        let cw = client.right - scale(24);
         let child = |class: PCWSTR, style: u32, x: i32, y: i32, w: i32, h: i32| {
             let c = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -381,29 +371,21 @@ unsafe fn create_popup(instance: windows::Win32::Foundation::HINSTANCE) {
             set_font(c, font);
             c
         };
-        let label = child(w!("STATIC"), 0, scale(12), scale(10), cw, scale(40));
+        crate::panel::set_dpi(scale(96));
+        let r = crate::panel::input_rect(popup);
         let input = child(
             w!("EDIT"),
-            (WS_BORDER.0 | WS_TABSTOP.0) | ES_AUTOHSCROLL as u32,
-            scale(12),
-            scale(54),
-            cw,
-            scale(30),
+            WS_TABSTOP.0 | ES_AUTOHSCROLL as u32,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
         );
-        let output = child(
-            w!("EDIT"),
-            (WS_BORDER.0 | WS_VSCROLL.0) | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
-            scale(12),
-            scale(94),
-            cw,
-            client.bottom - scale(106),
-        );
+        dark_frame(popup);
         let _ = SetWindowSubclass(input, Some(input_proc), 1, 0);
         let mut s = state();
         s.popup = popup.0 as isize;
-        s.label = label.0 as isize;
         s.input = input.0 as isize;
-        s.output = output.0 as isize;
         drop(s);
         // Windi: flies to each click and press the agent makes.
         companion::set_on(settings::companion_on());
@@ -709,48 +691,37 @@ fn post_box(main: isize, msg: u32, text: String) {
 }
 
 fn refresh_label() {
-    if ENROLL.with(|e| e.try_borrow().is_ok_and(|e| e.is_some())) {
-        return; // the label asks for the next take
+    if !ENROLL.with(|e| e.try_borrow().is_ok_and(|e| e.is_some())) {
+        crate::panel::set_note(None); // the label asks for the next take
     }
-    let s = state();
-    let target = match &s.target {
-        Some(t) => format!("Ziel: {t}"),
-        None => "Ziel: keins (ganzer Bildschirm, nur Probe/Zeigen)".into(),
-    };
-    let text = format!(
-        "{target}   ·   Modus: {}\r\nModell: {}   ·   {}",
-        mode_name(s.mode),
-        s.model,
-        if s.busy {
-            "läuft … (Esc zweimal = Stopp, oder einfach dazwischenreden)"
-        } else {
-            &s.brain
-        }
-    );
-    let text = if following() {
-        format!("{text}\r\n💬 Ich höre weiter zu – einfach sprechen („danke“ beendet)")
-    } else {
-        text
-    };
-    let label = hwnd(s.label);
-    drop(s);
-    let t = wide(&text);
-    // SAFETY: live control, NUL-terminated text.
+    repaint();
+}
+
+/// Paint the task window anew (it draws from STATE and the panel).
+fn repaint() {
+    let popup = hwnd(state().popup);
+    // SAFETY: invalidating our own window.
     unsafe {
-        let _ = SetWindowTextW(label, PCWSTR(t.as_ptr()));
+        let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(popup), None, false);
+    }
+}
+
+/// Dark title-less frame with Windows 11's round corners and shadow.
+fn dark_frame(popup: HWND) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    // SAFETY: attributes on our own window, pointers live for the call;
+    // older Windows ignores what it does not know.
+    unsafe {
+        let on: i32 = 1;
+        let _ = DwmSetWindowAttribute(popup, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as *const _, 4);
+        let round = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(popup, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as *const _, 4);
     }
 }
 
 fn append(text: &str) {
-    let out = hwnd(state().output);
-    let t = wide(&format!("{text}\r\n"));
-    // SAFETY: EM_SETSEL/EM_REPLACESEL on a live edit control with a
-    // NUL-terminated string.
-    unsafe {
-        let len = GetWindowTextLengthW(out) as usize;
-        SendMessageW(out, EM_SETSEL, Some(WPARAM(len)), Some(LPARAM(len as isize)));
-        SendMessageW(out, EM_REPLACESEL, Some(WPARAM(0)), Some(LPARAM(t.as_ptr() as isize)));
-    }
+    crate::panel::push(text);
+    repaint();
 }
 
 fn show_popup() {
@@ -773,6 +744,8 @@ fn show_popup() {
         let _ = SetForegroundWindow(popup);
         let _ = SetFocus(Some(input));
         SendMessageW(input, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        // The clock and the status move while it is open.
+        let _ = SetTimer(Some(popup), 1, 500, None);
     }
 }
 
@@ -782,6 +755,7 @@ fn hide_popup() {
     let popup = hwnd(state().popup);
     // SAFETY: live window.
     unsafe {
+        let _ = KillTimer(Some(popup), 1);
         let _ = ShowWindow(popup, SW_HIDE);
     }
 }
@@ -1859,12 +1833,8 @@ fn click_through(on: bool) {
 }
 
 fn set_label_text(text: &str) {
-    let label = hwnd(state().label);
-    let t = wide(text);
-    // SAFETY: live control, NUL-terminated text.
-    unsafe {
-        let _ = SetWindowTextW(label, PCWSTR(t.as_ptr()));
-    }
+    crate::panel::set_note(Some(text));
+    repaint();
 }
 
 /// A recording: transcribe it with Freefall's speech code, then run the
@@ -2244,6 +2214,7 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             ) {
                 companion::set_mood(Mood::Idle);
             }
+            crate::panel::task_ended();
             {
                 let mut s = state();
                 s.busy = false;
@@ -2270,10 +2241,143 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     }
 }
 
+fn panel_view_paint(h: HWND) {
+    let listening = ear_capturing_now() || TALK.with(|t| t.try_borrow().is_ok_and(|t| t.is_some()));
+    let following = following();
+    let s = state();
+    let mode = match s.mode {
+        Mode::DryRun => 0,
+        Mode::Guide => 1,
+        Mode::Background => 2,
+        Mode::Drive => 3,
+    };
+    let (target, model, brain, busy, hotkey) = (s.target.clone(), s.model.clone(), s.brain.clone(), s.busy, s.hotkey);
+    drop(s);
+    let v = crate::panel::View {
+        busy,
+        listening,
+        following,
+        mode,
+        target: target.as_deref(),
+        model: &model,
+        brain: &brain,
+        hotkey,
+        icon: tray_icon(),
+    };
+    crate::panel::paint(h, &v);
+}
+
+/// Like ear_capturing, but safe inside a paint that may come while the
+/// ear is borrowed.
+fn ear_capturing_now() -> bool {
+    EAR.with(|e| e.try_borrow().ok().is_some_and(|e| e.as_ref().is_some_and(|e| e.capturing())))
+}
+
+fn panel_hit(h: HWND, lp: LPARAM) -> crate::panel::Hit {
+    let x = (lp.0 & 0xFFFF) as i16 as i32;
+    let y = ((lp.0 >> 16) & 0xFFFF) as i16 as i32;
+    crate::panel::hit(h, x, y, state().busy, following())
+}
+
+/// The whole history in Notepad: test logs get copied from there.
+fn open_log() {
+    let Some(dir) = settings::dir() else { return };
+    let path = dir.join("verlauf.txt");
+    if std::fs::write(&path, crate::panel::log_text()).is_ok() {
+        let _ = Command::new("notepad.exe").arg(&path).spawn();
+    }
+}
+
 unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use crate::panel::Hit;
     match msg {
         WM_CLOSE => {
             hide_popup();
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            panel_view_paint(h);
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            repaint();
+            LRESULT(0)
+        }
+        // The header drags the window (it has no title bar).
+        WM_NCHITTEST => {
+            // SAFETY: default handling first.
+            let r = unsafe { DefWindowProcW(h, msg, wp, lp) };
+            if r.0 as u32 != HTCLIENT {
+                return r;
+            }
+            let mut pt = POINT {
+                x: (lp.0 & 0xFFFF) as i16 as i32,
+                y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            // SAFETY: valid out pointer, live window.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut pt);
+            }
+            let hit = crate::panel::hit(h, pt.x, pt.y, false, false);
+            LRESULT(if hit == Hit::Caption { HTCAPTION as isize } else { HTCLIENT as isize })
+        }
+        WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+            let mut pt = POINT::default();
+            // SAFETY: plain cursor queries on our own window.
+            unsafe {
+                let _ = GetCursorPos(&mut pt);
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut pt);
+                let hit = crate::panel::hit(h, pt.x, pt.y, state().busy, following());
+                if !matches!(hit, Hit::None | Hit::Caption) && wp.0 as isize != state().input {
+                    let _ = SetCursor(LoadCursorW(None, IDC_HAND).ok());
+                    return LRESULT(1);
+                }
+                DefWindowProcW(h, msg, wp, lp)
+            }
+        }
+        WM_LBUTTONUP => {
+            let main = hwnd(state().main);
+            let command = |id: usize| {
+                // SAFETY: a plain post to the main window.
+                unsafe {
+                    let _ = PostMessageW(Some(main), WM_COMMAND, WPARAM(id), LPARAM(0));
+                }
+            };
+            match panel_hit(h, lp) {
+                Hit::Close => hide_popup(),
+                Hit::Settings => tray_menu(main),
+                Hit::Mic => {
+                    // SAFETY: a plain post to the main window.
+                    unsafe {
+                        let _ = PostMessageW(Some(main), WM_WAKE, WPARAM(0), LPARAM(0));
+                    }
+                }
+                Hit::Mode(i) => command([ID_PROBE, ID_GUIDE, ID_ACT, ID_DRIVE][i]),
+                Hit::Stop => freefall_client_core::runner::steer(freefall_client_core::runner::Steer::Stop),
+                Hit::Log => open_log(),
+                Hit::None | Hit::Caption => {}
+            }
+            LRESULT(0)
+        }
+        WM_CTLCOLOREDIT => {
+            static BRUSH: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+            let dc = windows::Win32::Graphics::Gdi::HDC(wp.0 as *mut _);
+            // SAFETY: colors on the DC Windows hands us; a brush that lives
+            // until the process ends.
+            unsafe {
+                windows::Win32::Graphics::Gdi::SetTextColor(dc, crate::panel::TEXT);
+                windows::Win32::Graphics::Gdi::SetBkColor(dc, crate::panel::FIELD);
+                let b = *BRUSH.get_or_init(|| windows::Win32::Graphics::Gdi::CreateSolidBrush(crate::panel::FIELD).0 as isize);
+                LRESULT(b)
+            }
+        }
+        // Typing repaints the field, so the placeholder goes away cleanly.
+        WM_COMMAND if (wp.0 >> 16) as u32 == EN_CHANGE => {
+            // SAFETY: invalidating our own control.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(HWND(lp.0 as *mut _)), None, true);
+            }
             LRESULT(0)
         }
         // Minimizing (Win+D included) hides it instead: a minimized popup
@@ -2300,6 +2404,40 @@ unsafe extern "system" fn input_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, 
     if msg == WM_KEYDOWN && wp.0 as u16 == VK_ESCAPE.0 {
         hide_popup();
         return LRESULT(0);
+    }
+    // The field has no cue banner without common controls 6: the
+    // placeholder is drawn over the empty field.
+    // Focus and selection draw the field directly, over the placeholder:
+    // paint it anew afterwards.
+    if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS | EM_SETSEL) {
+        // SAFETY: default handling, then invalidating our own control.
+        unsafe {
+            let r = DefSubclassProc(h, msg, wp, lp);
+            if GetWindowTextLengthW(h) == 0 {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(h), None, true);
+            }
+            return r;
+        }
+    }
+    if msg == WM_PAINT {
+        // SAFETY: default painting, then text on the control's own DC.
+        unsafe {
+            let r = DefSubclassProc(h, msg, wp, lp);
+            if GetWindowTextLengthW(h) == 0 {
+                use windows::Win32::Graphics::Gdi::*;
+                let dc = GetDC(Some(h));
+                let mut rc = RECT::default();
+                let _ = GetClientRect(h, &mut rc);
+                rc.left += 2;
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, crate::panel::FAINT);
+                SelectObject(dc, ui_font().into());
+                let mut t: Vec<u16> = "Sag oder tippe, was ich tun soll".encode_utf16().collect();
+                DrawTextW(dc, &mut t, &mut rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+                ReleaseDC(Some(h), dc);
+            }
+            return r;
+        }
     }
     // Swallow the ding of Enter and Esc in a single-line edit.
     if msg == WM_CHAR && (wp.0 == 13 || wp.0 == 27) {

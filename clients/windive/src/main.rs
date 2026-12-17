@@ -28,6 +28,8 @@ mod install;
 #[cfg(windows)]
 mod nav;
 #[cfg(windows)]
+mod panel;
+#[cfg(windows)]
 mod setup;
 #[cfg(windows)]
 mod shortcut;
