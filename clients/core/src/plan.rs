@@ -5,6 +5,22 @@ use std::fmt;
 
 use crate::lines::{Button, Line};
 
+/// Screenshot pixels per wheel notch, as the brain counts them
+/// (`NOTCH_PX` in freefall/instant.py: three lines of 40 px).
+pub const NOTCH_PX: i64 = 120;
+
+/// A `scroll` line's distance (screenshot pixels, positive = down or right,
+/// as the planner prompt defines it) in wheel notches, at least one.
+/// The clients used to take the pixels as notches: "scroll ... 0 600", a
+/// screen's worth, was 600 notches, which Windows refused outright.
+pub fn notches(px: i64) -> i64 {
+    if px == 0 {
+        return 0;
+    }
+    let n = (px.saturating_abs().saturating_add(NOTCH_PX / 2) / NOTCH_PX).max(1);
+    if px < 0 { -n } else { n }
+}
+
 /// How the pixels of one frame map to global points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Mapping {
@@ -192,7 +208,13 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
             at(*x2, *y2)?,
             MouseUp { button: Button::Left },
         ],
-        Line::Scroll { x, y, dx, dy } => vec![at(*x, *y)?, Scroll { dx: *dx, dy: *dy }],
+        Line::Scroll { x, y, dx, dy } => vec![
+            at(*x, *y)?,
+            Scroll {
+                dx: notches(*dx),
+                dy: notches(*dy),
+            },
+        ],
         Line::Type { text } => vec![Unicode { text: text.clone() }],
         Line::Press { keys } => keys
             .iter()
@@ -214,7 +236,8 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
         | Line::TypeElement { .. }
         | Line::FocusElement { .. }
         | Line::Open { .. }
-        | Line::NoInput { .. } => vec![],
+        | Line::NoInput { .. }
+        | Line::Show(_) => vec![],
     })
 }
 
@@ -227,6 +250,16 @@ mod tests {
         region: [100.0, 50.0, 640.0, 400.0],
         frame: [1280, 800],
     };
+
+    #[test]
+    fn scroll_pixels_become_notches() {
+        assert_eq!(notches(0), 0);
+        assert_eq!(notches(600), 5, "a screen's worth is five notches, not 600");
+        assert_eq!(notches(-120), -1);
+        assert_eq!(notches(10), 1, "a small scroll still moves");
+        assert_eq!(notches(-10), -1);
+        assert_eq!(notches(i64::MIN), -(i64::MAX / NOTCH_PX));
+    }
 
     #[test]
     fn maps_frame_pixels_into_the_region() {

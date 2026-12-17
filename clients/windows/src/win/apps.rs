@@ -1,0 +1,302 @@
+//! Apps by name, for Windive: which app is in front, start one, bring a
+//! minimized one back. The session binds to one app at a time (Private
+//! mode), and Background mode has nothing to act in without that binding,
+//! so the tray app picks the target here before a task starts.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, IsIconic, PostMessageW, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_CLOSE,
+};
+use windows::core::{HSTRING, PCWSTR};
+
+use super::probe;
+use crate::winlist;
+
+/// The executable's file stem (`chrome` for `...\chrome.exe`).
+pub fn stem(image_path: &str) -> String {
+    let file = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
+    file.strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file)
+        .to_string()
+}
+
+/// The app that owns `h` (a Store app's frame resolves to the app inside).
+fn app_of(h: HWND) -> Option<(u32, String)> {
+    if h.0.is_null() {
+        return None;
+    }
+    let (pid, _) = probe::owner_of(h);
+    let image = probe::image_path(pid)?;
+    Some((pid, stem(&image)))
+}
+
+/// Shell and desktop windows are no app to work in.
+fn is_shell(stem: &str) -> bool {
+    // ShellHost: Windows 11's quick settings and notification flyouts; it
+    // was in front when Windive was called and became the "target".
+    [
+        "explorer",
+        "ShellExperienceHost",
+        "StartMenuExperienceHost",
+        "SearchHost",
+        "SearchApp",
+        "ShellHost",
+        "LockApp",
+        "TextInputHost",
+    ]
+    .iter()
+    .any(|s| s.eq_ignore_ascii_case(stem))
+}
+
+/// The app in front, unless it is this process or the shell. Its stem is
+/// what `--private` takes.
+pub fn foreground_app() -> Option<String> {
+    // SAFETY: plain query.
+    let h = unsafe { GetForegroundWindow() };
+    let (pid, stem) = app_of(h)?;
+    (pid != std::process::id() && !is_shell(&stem)).then_some(stem)
+}
+
+/// Restore every minimized top-level window of `name`; capture never sees a
+/// minimized window ("no visible window"). Returns whether one was restored.
+pub fn restore(name: &str) -> bool {
+    let mut any = false;
+    for w in probe::raw_windows() {
+        let h = probe::hwnd(w.hwnd);
+        // SAFETY: plain queries and ShowWindow on a live top-level window.
+        unsafe {
+            if !IsIconic(h).as_bool() {
+                continue;
+            }
+            if probe::image_path(probe::pid_of(h)).is_some_and(|p| winlist::exe_matches(&p, name)) {
+                let _ = ShowWindow(h, SW_RESTORE);
+                any = true;
+            }
+        }
+    }
+    any
+}
+
+/// Whether `name` has a window that capture can see.
+pub fn visible(name: &str) -> bool {
+    super::find_target(name).is_ok()
+}
+
+/// Start menu shortcuts whose name contains `name` ("Rechner", "Word").
+fn start_menu_links(name: &str) -> Vec<PathBuf> {
+    let want = name.to_lowercase();
+    let mut roots = Vec::new();
+    if let Ok(p) = std::env::var("ProgramData") {
+        roots.push(Path::new(&p).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(p) = std::env::var("APPDATA") {
+        roots.push(Path::new(&p).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    let mut found = Vec::new();
+    let mut stack = roots;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk"))
+                && p.file_stem()
+                    .is_some_and(|s| s.to_string_lossy().to_lowercase().contains(&want))
+            {
+                found.push(p);
+            }
+        }
+    }
+    // The closest name first: "Chrome" before "Chrome Remote Desktop".
+    found.sort_by_key(|p| p.file_stem().map(|s| s.len()).unwrap_or(usize::MAX));
+    found
+}
+
+fn shell_open(what: &str) -> bool {
+    shell_open_with(what, None)
+}
+
+fn shell_open_with(what: &str, args: Option<&str>) -> bool {
+    let args = args.map(HSTRING::from);
+    // SAFETY: valid wide strings for the call; no parent window.
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            &HSTRING::from("open"),
+            &HSTRING::from(what),
+            args.as_ref().map(|a| PCWSTR(a.as_ptr())).unwrap_or(PCWSTR::null()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecute returns a value above 32 on success.
+    r.0 as isize > 32
+}
+
+/// Open `name` and return the stem of the app that came to the front, to
+/// bind the session to. An app that is already open is brought forward.
+/// Otherwise ShellExecute tries the name itself (App Paths: chrome, msedge,
+/// notepad, calc, winword ...), then a Start menu shortcut whose name
+/// contains it.
+/// Whether `name` is an app Windive could open, without opening it: a
+/// running window, a Start-menu entry or a program on PATH.
+/// "Microsoft Outlook", "Microsoft Word": the start menu says "Outlook
+/// (classic)", "Word" (17.12.2026: "Öffne Microsoft Outlook" went to the
+/// model, "Öffne Outlook" worked).
+fn plain(name: &str) -> &str {
+    let name = name.trim().trim_matches('"');
+    const PREFIX: &str = "microsoft ";
+    let has = name.len() > PREFIX.len()
+        && name.is_char_boundary(PREFIX.len())
+        && name[..PREFIX.len()].eq_ignore_ascii_case(PREFIX);
+    if has && super::find_target(name).is_err() && start_menu_links(name).is_empty() {
+        name[PREFIX.len()..].trim()
+    } else {
+        name
+    }
+}
+
+pub fn known(name: &str) -> bool {
+    let name = plain(name);
+    if name.is_empty() {
+        return false;
+    }
+    if super::find_target(name).is_ok() || !start_menu_links(name).is_empty() {
+        return true;
+    }
+    let exe = if name.to_lowercase().ends_with(".exe") {
+        name.to_string()
+    } else {
+        format!("{name}.exe")
+    };
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&exe).is_file()))
+}
+
+pub fn open(name: &str, wait: Duration) -> Result<String, String> {
+    let name = plain(name);
+    if name.is_empty() {
+        return Err("kein Programmname".into());
+    }
+    if let Ok(t) = super::find_target(name).or_else(|_| {
+        restore(name);
+        super::find_target(name)
+    }) {
+        bring_forward(t.pid);
+        return Ok(stem(&probe::image_path(t.pid).unwrap_or_else(|| name.into())));
+    }
+    // SAFETY: plain query.
+    let before = unsafe { GetForegroundWindow() };
+    let launched = shell_open(name)
+        || start_menu_links(name)
+            .first()
+            .is_some_and(|l| shell_open(&l.to_string_lossy()));
+    if !launched {
+        return Err(format!("„{name}“ wurde weder als Programm noch im Startmenü gefunden"));
+    }
+    // The new app's window comes to the front; take whichever app that is
+    // (a launcher may hand over to another process, Store apps run in a frame).
+    let start = Instant::now();
+    while start.elapsed() < wait {
+        std::thread::sleep(Duration::from_millis(250));
+        // SAFETY: plain query.
+        let now = unsafe { GetForegroundWindow() };
+        if now != before
+            && let Some((pid, stem)) = app_of(now)
+            && pid != std::process::id()
+            && !is_shell(&stem)
+            && visible(&stem)
+        {
+            return Ok(stem);
+        }
+        if visible(name) {
+            return Ok(name.to_string());
+        }
+    }
+    Err(format!("„{name}“ wurde gestartet, zeigte aber kein Fenster"))
+}
+
+/// Open a web address: in `browser` (an executable stem such as chrome,
+/// which opens it as a new tab), else in the default browser.
+pub fn open_url(url: &str, browser: Option<&str>) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(format!("keine Webadresse: {url}"));
+    }
+    let done = browser.is_some_and(|b| shell_open_with(b, Some(url))) || shell_open(url);
+    if done {
+        Ok(())
+    } else {
+        Err(format!("{url} ließ sich nicht öffnen"))
+    }
+}
+
+/// Bring the topmost window of `name` to the front (Drive mode types only
+/// into the app in front). Returns whether one was found.
+pub fn focus(name: &str) -> bool {
+    restore(name);
+    match super::find_target(name) {
+        Ok(t) => {
+            bring_forward(t.pid);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Close the app `name` as its close button does (WM_CLOSE to each visible
+/// window): it may still ask to save. Returns whether a window was found.
+/// "Schließe Outlook" went to the model, which asked for Alt+F4 three times
+/// (17.12.2026).
+pub fn close(name: &str) -> bool {
+    let name = plain(name);
+    let Ok(t) = super::find_target(name) else { return false };
+    let mut any = false;
+    for w in probe::raw_windows() {
+        let h = probe::hwnd(w.hwnd);
+        if probe::pid_of(h) == t.pid && w.visible {
+            // SAFETY: posting to a live window of that app; failure is harmless.
+            any |= unsafe { PostMessageW(Some(h), WM_CLOSE, Default::default(), Default::default()) }.is_ok();
+        }
+    }
+    any
+}
+
+pub(crate) fn bring_forward(pid: u32) {
+    for w in probe::raw_windows() {
+        let h = probe::hwnd(w.hwnd);
+        if probe::pid_of(h) == pid && w.visible {
+            // SAFETY: plain calls on a live window; failure is harmless.
+            unsafe {
+                if IsIconic(h).as_bool() {
+                    let _ = ShowWindow(h, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(h);
+            }
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stem_drops_folder_and_exe() {
+        assert_eq!(stem(r"C:\Program Files\Google\Chrome\Application\chrome.exe"), "chrome");
+        assert_eq!(stem("NOTEPAD.EXE"), "NOTEPAD");
+        assert_eq!(stem("calc"), "calc");
+    }
+
+    #[test]
+    fn the_shell_is_no_target() {
+        assert!(is_shell("explorer"));
+        assert!(is_shell("SearchHost"));
+        assert!(!is_shell("chrome"));
+    }
+}

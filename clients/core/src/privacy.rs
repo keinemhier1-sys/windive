@@ -221,14 +221,28 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    let mut found: Vec<(u8, &AxNode)> = Vec::new();
-    fn walk<'a>(n: &'a AxNode, binding: TargetBinding, frame: [u32; 2], out: &mut Vec<(u8, &'a AxNode)>) {
+    // (group, in a web document, node)
+    let mut found: Vec<(u8, bool, &AxNode)> = Vec::new();
+    fn walk<'a>(
+        n: &'a AxNode,
+        binding: TargetBinding,
+        frame: [u32; 2],
+        in_doc: bool,
+        out: &mut Vec<(u8, bool, &'a AxNode)>,
+    ) {
         if n.secure || n.owner != Some(binding) {
             return; // the whole subtree
         }
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
         let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
-        let group = if CONTROLS.contains(&n.role.as_str()) {
+        let group = if wraps_same_named_control(n) {
+            // A web list item around a link of the same name (Amazon's
+            // category bar and filter list: "row Gutscheine" + "link
+            // Gutscheine"): the row is the duplicate, and pressing it does
+            // nothing. On a search page they filled a third of the table and
+            // pushed the products out of it (16.12.2026).
+            None
+        } else if CONTROLS.contains(&n.role.as_str()) {
             Some(if n.enabled { 0 } else { 1 })
         } else if CONTENT.contains(&n.role.as_str()) {
             Some(2)
@@ -236,22 +250,31 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             None
         };
         if let (Some(g), true) = (group, inside) {
-            out.push((g, n));
+            out.push((g, in_doc, n));
         }
+        let in_doc = in_doc || n.role == "document";
         for c in &n.children {
-            walk(c, binding, frame, out);
+            walk(c, binding, frame, in_doc, out);
         }
     }
     for r in roots {
-        walk(r, binding, frame, &mut found);
+        walk(r, binding, frame, false, &mut found);
     }
-    found.sort_by_key(|(g, n)| (*g, n.rect[1], n.rect[0]));
+    found.sort_by_key(|(g, _, n)| (*g, n.rect[1], n.rect[0]));
+    // Over the budget, a web page's rows and cells go first: they frame
+    // links and buttons that are listed anyway, and pressing them does
+    // nothing. The "In den Einkaufswagen" button fell off the end, so a
+    // pixel click on it ran without the gate knowing what it was.
+    // (Native tables keep theirs: there the cells are the content.)
+    if found.len() > MAX_ELEMENTS {
+        found.retain(|(_, in_doc, n)| !(*in_doc && matches!(n.role.as_str(), "row" | "cell")));
+    }
     let truncated = found.len() > MAX_ELEMENTS;
     let table = found
         .into_iter()
         .take(MAX_ELEMENTS)
         .enumerate()
-        .map(|(i, (_, n))| AxElement {
+        .map(|(i, (_, _, n))| AxElement {
             n: Some(i as u32 + 1),
             role: n.role.clone(),
             title: n.title.clone(),
@@ -267,6 +290,27 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         })
         .collect();
     (table, truncated)
+}
+
+/// A row or cell whose subtree holds a link or button with the same title,
+/// or one its title contains: a product tile "GesponsertLG OLED77 … 1.299 €"
+/// around the link "LG OLED77 …".
+fn wraps_same_named_control(n: &AxNode) -> bool {
+    if !matches!(n.role.as_str(), "row" | "cell") {
+        return false;
+    }
+    let Some(title) = n.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) else {
+        return false;
+    };
+    fn has(n: &AxNode, title: &str) -> bool {
+        n.children.iter().any(|c| {
+            let named = c.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
+            (matches!(c.role.as_str(), "link" | "button")
+                && named.is_some_and(|t| t == title || (t.chars().count() >= 8 && title.contains(t))))
+                || has(c, title)
+        })
+    }
+    has(n, title)
 }
 
 /// `client.state.frontmost_app`: the target's name when it is frontmost, else
@@ -433,6 +477,50 @@ mod tests {
         let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+    }
+
+    #[test]
+    fn a_row_around_a_link_of_the_same_name_is_left_out() {
+        let mut nav = node("row", "Gutscheine", APP, [10, 10, 80, 20]);
+        nav.children.push(node("link", "Gutscheine", APP, [12, 12, 70, 16]));
+        let mut product = node("row", "GesponsertLG OLED77 1.299 €", APP, [10, 100, 300, 200]);
+        product
+            .children
+            .push(node("link", "LG OLED77", APP, [20, 110, 200, 20]));
+        let mut other = node("row", "Sortieren nach", APP, [10, 300, 300, 20]);
+        other.children.push(node("link", "Preis", APP, [20, 300, 50, 20]));
+        let (table, _) = element_table(&[nav, product, other], APP, [400, 400]);
+        let names: Vec<_> = table
+            .iter()
+            .map(|e| (e.role.as_str(), e.title.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("link", "Gutscheine"),
+                ("link", "LG OLED77"),
+                ("row", "Sortieren nach"),
+                ("link", "Preis")
+            ]
+        );
+    }
+
+    #[test]
+    fn over_the_budget_web_rows_give_way_to_buttons() {
+        let mut page = node("document", "Shop", APP, [0, 0, 400, 400]);
+        page.children = (0..149)
+            .map(|i| node("row", &format!("r{i}"), APP, [0, i, 1, 1]))
+            .collect();
+        page.children
+            .push(node("button", "In den Einkaufswagen", APP, [0, 390, 10, 5]));
+        let (table, truncated) = element_table(&[page], APP, [400, 400]);
+        assert!(!truncated);
+        assert!(table.iter().any(|e| e.title.as_deref() == Some("In den Einkaufswagen")));
+        // A native table under the budget keeps its rows.
+        let rows: Vec<AxNode> = (0..10)
+            .map(|i| node("row", &format!("r{i}"), APP, [0, i, 1, 1]))
+            .collect();
+        assert_eq!(element_table(&rows, APP, [400, 400]).0.len(), 10);
     }
 
     #[test]

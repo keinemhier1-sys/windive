@@ -19,8 +19,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GUITHREADINFO, GetCursorPos, GetForegroundWindow,
+    GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -37,6 +38,63 @@ pub struct WinInput {
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("input: {what}: {e}")
+}
+
+/// Background mode may bring the bound app to the front for a shortcut with
+/// Ctrl, Alt, Shift or Win. Off by default: Background never takes the front.
+pub static SHORTCUTS_TO_FRONT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where a planned left click goes down, if the events hold one.
+fn left_click_point(events: &[PlannedEvent]) -> Option<(f64, f64)> {
+    let mut at = None;
+    for e in events {
+        match e {
+            PlannedEvent::MouseMove { x, y } => at = Some((*x, *y)),
+            PlannedEvent::MouseDown {
+                button: freefall_client_core::lines::Button::Left,
+            } => return at,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A posted click does not move the keyboard focus in every app: Outlook's
+/// mail body (a Word editor) kept it in the subject, and the text typed next
+/// went there (17.12.2026). When the click lands on a text field or
+/// document of the bound app, it gets the focus through UI Automation (the
+/// app comes to the front). Opt-in, with SHORTCUTS_TO_FRONT.
+fn focus_text_at(x: f64, y: f64, target: TargetBinding) {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    };
+    // SAFETY: COM calls on this thread; every result is checked.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else {
+            return;
+        };
+        let Ok(el) = uia.ElementFromPoint(POINT {
+            x: x.floor() as i32,
+            y: y.floor() as i32,
+        }) else {
+            return;
+        };
+        if el.CurrentProcessId().ok().map(|p| p as u32) != Some(target.pid) {
+            return;
+        }
+        let kind = el.CurrentControlType().unwrap_or_default();
+        if kind != UIA_EditControlTypeId && kind != UIA_DocumentControlTypeId {
+            return;
+        }
+        if el.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool()) {
+            return;
+        }
+        super::apps::bring_forward(target.pid);
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = el.SetFocus();
+    }
 }
 
 /// The window is the bound instance's (same pid, same start time).
@@ -76,6 +134,46 @@ fn focus_window(target: TargetBinding) -> Result<HWND, String> {
     }
 }
 
+/// The target's window under `screen`. Background input is posted to the
+/// target, never to what lies on top, so a window of another app over the
+/// point does not refuse it: the brain sees the target window whole, even
+/// covered, and the message goes to the target's own window there. Refused
+/// at a YouTube window over Opera (17.12.2026) as "scroll 960 400". Only a
+/// point outside every window of the target is refused.
+fn target_window_at(screen: POINT, target: TargetBinding) -> Result<HWND, String> {
+    // SAFETY: plain queries; the result is checked before use.
+    let on_top = unsafe { WindowFromPoint(screen) };
+    if owned_by(on_top, target) {
+        return Ok(on_top);
+    }
+    let (x, y) = (f64::from(screen.x), f64::from(screen.y));
+    let top = winlist::paint_order(&probe::windows(), target)
+        .into_iter()
+        .rev()
+        .find(|(_, [l, t, w, h])| x >= *l && y >= *t && x < l + w && y < t + h)
+        .map(|(h, _)| probe::hwnd(h))
+        .ok_or("off_target_window")?;
+    // Down to the deepest visible child at the point (Chromium renders into
+    // a child window).
+    let mut h = top;
+    for _ in 0..16 {
+        let mut client = screen;
+        // SAFETY: valid window and out pointer; plain queries.
+        let child = unsafe {
+            let _ = ScreenToClient(h, &mut client);
+            ChildWindowFromPointEx(h, client, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT)
+        };
+        if child.0.is_null() || child == h {
+            break;
+        }
+        h = child;
+    }
+    if !owned_by(h, target) {
+        return Err("off_target_window".into());
+    }
+    Ok(h)
+}
+
 fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     // SAFETY: PostMessageW copies the values; the window was checked to be the target's.
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
@@ -91,11 +189,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     x: x.floor() as i32,
                     y: y.floor() as i32,
                 };
-                // SAFETY: plain queries; the result is checked before use.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
-                    return Err("off_target_window".into());
-                }
+                let h = target_window_at(screen, target)?;
                 let mut client = screen;
                 // SAFETY: valid window and out pointer.
                 unsafe {
@@ -108,11 +202,7 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     x: x.floor() as i32,
                     y: y.floor() as i32,
                 };
-                // SAFETY: as above.
-                let h = unsafe { WindowFromPoint(screen) };
-                if !owned_by(h, target) {
-                    return Err("off_target_window".into());
-                }
+                let h = target_window_at(screen, target)?;
                 post(
                     h,
                     msg,
@@ -275,14 +365,49 @@ impl Input for WinInput {
         "win32"
     }
 
+    /// The session already checked that `name` is the bound app; bring its
+    /// minimized windows back so capture sees them. Starting another app
+    /// would leave the binding, so that happens in Windive before a task.
+    fn open(&mut self, name: &str, target: Option<TargetBinding>) -> Result<&'static str, String> {
+        target.ok_or("no_target_app")?;
+        super::apps::restore(name);
+        Ok("open-restore")
+    }
+
     fn post(
         &mut self,
         events: &[PlannedEvent],
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String> {
+        if matches!(mode, Mode::Background | Mode::Drive)
+            && let Some(a) = super::activity::of_events(events)
+        {
+            super::activity::emit(a);
+        }
         match mode {
-            Mode::Background => background(events, target.ok_or("no_target_app")?),
+            // Opt-in (Windive): a shortcut brings the bound app to the front
+            // and goes out as real keys, which window messages cannot carry
+            // ("neuen Tab in Opera", "neue Mail" in Outlook, 17.12.2026).
+            Mode::Background
+                if SHORTCUTS_TO_FRONT.load(std::sync::atomic::Ordering::Relaxed)
+                    && background::is_modifier_shortcut(events) =>
+            {
+                let t = target.ok_or("no_target_app")?;
+                super::apps::bring_forward(t.pid);
+                std::thread::sleep(Duration::from_millis(200));
+                self.drive(events, Some(t)).map(|_| "front-shortcut")
+            }
+            Mode::Background => {
+                let t = target.ok_or("no_target_app")?;
+                let via = background(events, t)?;
+                if SHORTCUTS_TO_FRONT.load(std::sync::atomic::Ordering::Relaxed)
+                    && let Some((x, y)) = left_click_point(events)
+                {
+                    focus_text_at(x, y, t);
+                }
+                Ok(via)
+            }
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }

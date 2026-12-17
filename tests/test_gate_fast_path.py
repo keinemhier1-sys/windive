@@ -33,9 +33,10 @@ def risk_calls(d: FakeDecider) -> int:
     return sum("risk" in c["questions"] for c in d.calls)
 
 
-async def assess(line, *els, gate=None, decider=None, **kw):
+async def assess(line, *els, gate=None, decider=None, table_complete=False, **kw):
     d = decider or FakeDecider({"risk": 0})
     g = gate or SafetyGate(d, platform="macos")
+    g.table_complete = table_complete
     t = parse_table(payload(*els)) if els else None
     v = await g.assess(parse_line(line, elements=t), None, "Task: x", **kw)
     return v, d
@@ -509,3 +510,53 @@ def test_brain_still_asks_before_send(monkeypatch):
     ran, risk = asyncio.run(run_task(monkeypatch, 'type #1 "hi"\npress #3\ndone "sent"\n'))
     assert risk == ["Proposed action: press #3"]
     assert "press #3" not in ran  # the floor asked and the test refused
+
+
+# ------------------------------------------------------ navigation tier
+LINK = el(1, "link", "LG 55 Zoll OLED evo C5")
+TAB = el(2, "tab", "Posteingang")
+
+
+@pytest.mark.parametrize("target", [LINK, TAB])
+def test_a_plain_click_on_a_named_link_or_tab_skips_the_decider(target):
+    v, d = asyncio.run(assess("click 40 18", targets=[target], table_complete=True))
+    assert v.action == "allow" and risk_calls(d) == 0
+    assert v.backend == "nav path" and not v.fast  # never sent AX-only
+
+
+def test_press_on_a_link_by_id_skips_the_decider():
+    v, d = asyncio.run(assess("press #1", LINK))
+    assert v.action == "allow" and v.backend == "nav path" and risk_calls(d) == 0
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        el(1, "link", "Jetzt kaufen"),  # a risk word
+        el(1, "link", "Konto kündigen"),  # careful words the risk list misses
+        el(1, "link", "Premium abonnieren"),
+        el(1, "link", "Zur Kasse"),
+        el(1, "link", ""),  # no name
+        el(1, "link", "Weiter", dialog="Bestellung abschicken?"),  # in a dialog
+        el(1, "button", "Weiter"),  # buttons always ask the decider
+        el(1, "row", "Erste Mail"),
+    ],
+)
+def test_anything_but_a_clear_link_goes_to_the_decider(target):
+    v, d = asyncio.run(assess("click 40 18", targets=[target], table_complete=True))
+    assert v.backend != "nav path" and risk_calls(d) == 1
+
+
+@pytest.mark.parametrize(
+    "line,kw",
+    [
+        ("click 40 18", dict(targets=[LINK])),  # the table may hide a button under the point
+        ("click 40 18 right", dict(targets=[LINK], table_complete=True)),
+        ("double 40 18", dict(targets=[LINK], table_complete=True)),
+        ("click 40 18", dict(targets=[LINK, TAB], table_complete=True)),
+        ("click 40 18", dict(targets=[LINK], table_complete=True, held=["cmd"])),
+    ],
+)
+def test_pixel_clicks_take_the_nav_path_only_when_plain_and_certain(line, kw):
+    v, d = asyncio.run(assess(line, **kw))
+    assert v.backend != "nav path" and risk_calls(d) == 1

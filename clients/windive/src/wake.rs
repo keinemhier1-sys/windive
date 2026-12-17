@@ -1,0 +1,360 @@
+//! The wake word: "Hey Jarvis" or the user's own code word, then speak, no
+//! key needed.
+//!
+//! An `Ear` keeps the microphone open and streams it to `py/wake.py` (local
+//! openWakeWord models in the brain's Python). On "wake" it records what
+//! follows until the speaker pauses; that recording then goes the same way
+//! as push to talk. Before the wake word nothing leaves the PC.
+//!
+//! The Python side needs numpy, onnxruntime and three model files (about
+//! 115 MB) in `%APPDATA%\Windive\wake`, set up once when the wake word is
+//! switched on.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
+
+use crate::{audio, settings};
+
+const SCRIPT: &str = include_str!("py/wake.py");
+
+/// Louder than this (percent of full scale) in a 50 ms poll counts as
+/// speech after the wake word.
+const SPEECH_PEAK: u32 = 6;
+/// The request is over after this much quiet following speech.
+const PAUSE: Duration = Duration::from_millis(1300);
+/// Conversation mode: this loud (percent) in two polls in a row starts a
+/// request without the wake word. A little above SPEECH_PEAK: a single
+/// click or a far-away voice should not.
+const FOLLOW_PEAK: u32 = 8;
+/// Audio kept from before the speech began, so the first word is whole.
+const PRE_ROLL_BYTES: usize = audio::RATE as usize * 2 * 2 / 5; // 0.4 s
+/// Nothing said after the wake word: give up.
+const NO_SPEECH: Duration = Duration::from_secs(5);
+const LONGEST: Duration = Duration::from_secs(15);
+/// The background sound: the 20th percentile of the last 2 s of 50 ms
+/// peaks (the pauses between words, or a video under them). Speech must
+/// be this many times louder. With a YouTube video playing, "louder than
+/// 6 %" was always true, every capture ran to its limit and took the
+/// video's words along (17.12.2026).
+const FLOOR_POLLS: usize = 40;
+const OVER_FLOOR: u32 = 2;
+
+/// The background level in percent from recent poll peaks (see FLOOR_POLLS).
+fn floor_of(peaks: &std::collections::VecDeque<u32>) -> u32 {
+    if peaks.len() < 10 {
+        return 0;
+    }
+    let mut v: Vec<u32> = peaks.iter().copied().collect();
+    v.sort_unstable();
+    v[v.len() / 5]
+}
+
+pub fn dir() -> Option<PathBuf> {
+    Some(settings::dir()?.join("wake"))
+}
+
+/// Whether the one-time setup has run.
+pub fn ready() -> bool {
+    dir().is_some_and(|d| {
+        d.join("models").join("hey_jarvis_v0.1.onnx").is_file() && d.join("libs").join("onnxruntime").is_dir()
+    })
+}
+
+fn command(python: &Path, dir: &Path, what: &str) -> Command {
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-B", "-c", SCRIPT]).arg(dir).arg(what);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+/// Downloads the models (checked against fixed SHA-256 sums) and installs
+/// numpy + onnxruntime. Blocks for a minute or so: call it off the UI thread.
+pub fn install(python: &Path) -> Result<(), String> {
+    let dir = dir().ok_or("kein APPDATA")?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let out = command(python, &dir, "setup")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    if out.status.success() && text.lines().any(|l| l == "ok") {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let line = text
+            .lines()
+            .chain(err.lines())
+            .rfind(|l| !l.trim().is_empty())
+            .unwrap_or("");
+        Err(format!("Einrichtung fehlgeschlagen: {line}"))
+    }
+}
+
+/// Where the own code word lives: the takes while it is learned, then
+/// only its templates (`head.npz`, numbers, no audio).
+pub fn keyword_dir() -> Option<PathBuf> {
+    Some(dir()?.join("keyword"))
+}
+
+/// Whether an own code word has been learned.
+pub fn has_keyword() -> bool {
+    keyword_dir().is_some_and(|d| d.join("head.npz").is_file())
+}
+
+/// How Windive names the word to the user.
+pub fn word_name() -> &'static str {
+    if has_keyword() {
+        "dein Codewort (oder „Hey Jarvis“)"
+    } else {
+        "„Hey Jarvis“"
+    }
+}
+
+/// Learn the own code word from five takes and one ordinary sentence
+/// (PCM16 24 kHz). The takes are deleted afterwards, kept or not: only the
+/// templates stay. Blocks for a few seconds: call it off the UI thread.
+pub fn learn(python: &Path, takes: &[Vec<u8>], other: &[u8]) -> Result<String, String> {
+    let dir = dir().ok_or("kein APPDATA")?;
+    let kw = dir.join("keyword");
+    std::fs::create_dir_all(&kw).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
+    for (i, pcm) in takes.iter().enumerate() {
+        files.push((kw.join(format!("word{}.pcm", i + 1)), pcm.as_slice()));
+    }
+    files.push((kw.join("other1.pcm"), other));
+    for (path, pcm) in &files {
+        std::fs::write(path, pcm).map_err(|e| e.to_string())?;
+    }
+    let out = command(python, &dir, "enroll").stdin(Stdio::null()).output();
+    for (path, _) in &files {
+        let _ = std::fs::remove_file(path);
+    }
+    let out = out.map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    match text
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("ok ") || l.starts_with("error "))
+    {
+        Some(l) if l.starts_with("ok ") => Ok(l[3..].to_string()),
+        Some(l) => Err(l[6..].to_string()),
+        None => Err("das Einlernen lief nicht durch".into()),
+    }
+}
+
+/// What the listener reports, from its own thread.
+pub enum Event {
+    Ready,
+    Wake,
+    Error(String),
+}
+
+struct Capture {
+    pcm: Vec<u8>,
+    since: Instant,
+    spoke: Option<Instant>,
+    quiet_since: Instant,
+}
+
+/// The always-open microphone (UI thread only, like `audio::Recorder`).
+pub struct Ear {
+    rec: audio::Recorder,
+    child: Child,
+    tx: Option<Sender<Vec<u8>>>,
+    capture: Option<Capture>,
+    /// Conversation mode: until then speech starts a request by itself.
+    follow_until: Option<Instant>,
+    pre: Vec<u8>,
+    loud: u8,
+    /// Peaks of the last polls (percent), for the background level.
+    peaks: std::collections::VecDeque<u32>,
+}
+
+impl Ear {
+    /// Starts the microphone and the listener; `on_event` is called from the
+    /// listener's reader thread.
+    pub fn start(python: &Path, on_event: impl Fn(Event) + Send + 'static) -> Result<Ear, String> {
+        let dir = dir().ok_or("kein APPDATA")?;
+        // The microphone first: without it no listener is started (one was
+        // left running before and announced "Startwort an" for nothing).
+        let rec = audio::Recorder::start()?;
+        let mut child = command(python, &dir, "listen")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Startwort-Erkennung startete nicht: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("kein stdin")?;
+        let stdout = child.stdout.take().ok_or("kein stdout")?;
+        let (tx, rx) = channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            for chunk in rx {
+                if stdin.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        });
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if line == "ready" {
+                    on_event(Event::Ready);
+                } else if line.starts_with("wake ") {
+                    on_event(Event::Wake);
+                } else if let Some(e) = line.strip_prefix("error ") {
+                    on_event(Event::Error(e.to_string()));
+                }
+            }
+        });
+        Ok(Ear {
+            rec,
+            child,
+            tx: Some(tx),
+            capture: None,
+            follow_until: None,
+            pre: Vec::new(),
+            loud: 0,
+            peaks: std::collections::VecDeque::new(),
+        })
+    }
+
+    /// The wake word was heard: keep what comes next.
+    pub fn begin_capture(&mut self) {
+        let now = Instant::now();
+        self.capture = Some(Capture {
+            pcm: Vec::new(),
+            since: now,
+            spoke: None,
+            quiet_since: now,
+        });
+    }
+
+    pub fn capturing(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    /// Keep listening without the wake word for `d` from now.
+    pub fn follow(&mut self, d: Duration) {
+        self.follow_until = Some(Instant::now() + d);
+    }
+
+    pub fn end_follow(&mut self) {
+        self.follow_until = None;
+        self.pre.clear();
+        self.loud = 0;
+    }
+
+    pub fn following(&self) -> bool {
+        self.follow_until.is_some_and(|t| Instant::now() < t)
+    }
+
+    /// Every 50 ms: hand new audio to the listener, or to the capture.
+    /// Returns the request's audio once the speaker paused, or an empty
+    /// Vec when nothing was said.
+    /// The microphone stopped delivering (see `audio::Recorder::stalled`).
+    pub fn stalled(&self) -> bool {
+        self.rec.stalled()
+    }
+
+    pub fn poll(&mut self) -> Option<Vec<u8>> {
+        self.rec.poll();
+        let fresh = std::mem::take(&mut self.rec.pcm);
+        if !fresh.is_empty() {
+            if self.peaks.len() >= FLOOR_POLLS {
+                self.peaks.pop_front();
+            }
+            self.peaks.push_back(audio::peak_percent(&fresh));
+        }
+        let speech = SPEECH_PEAK.max(floor_of(&self.peaks) * OVER_FLOOR);
+        let Some(c) = self.capture.as_mut() else {
+            let started = self.follow_start(&fresh);
+            if let Some(tx) = &self.tx
+                && !fresh.is_empty()
+            {
+                let _ = tx.send(fresh);
+            }
+            if let Some(pcm) = started {
+                let now = Instant::now();
+                self.capture = Some(Capture {
+                    pcm,
+                    since: now,
+                    spoke: Some(now),
+                    quiet_since: now,
+                });
+            }
+            return None;
+        };
+        let now = Instant::now();
+        if audio::peak_percent(&fresh) >= speech {
+            c.spoke.get_or_insert(now);
+            c.quiet_since = now;
+        }
+        c.pcm.extend_from_slice(&fresh);
+        let done = match c.spoke {
+            Some(_) => now - c.quiet_since >= PAUSE,
+            None => now - c.since >= NO_SPEECH,
+        } || now - c.since >= LONGEST;
+        if !done {
+            return None;
+        }
+        let c = self.capture.take()?;
+        Some(if c.spoke.is_some() { c.pcm } else { Vec::new() })
+    }
+}
+
+impl Ear {
+    /// Conversation mode: the audio so far when speech just began, else None.
+    fn follow_start(&mut self, fresh: &[u8]) -> Option<Vec<u8>> {
+        if !self.following() || crate::speak::speaking() {
+            self.pre.clear();
+            self.loud = 0;
+            return None;
+        }
+        self.pre.extend_from_slice(fresh);
+        if self.pre.len() > PRE_ROLL_BYTES {
+            let cut = (self.pre.len() - PRE_ROLL_BYTES) & !1; // whole samples
+            self.pre.drain(..cut);
+        }
+        let follow = FOLLOW_PEAK.max(floor_of(&self.peaks) * (OVER_FLOOR + 1));
+        self.loud = if audio::peak_percent(fresh) >= follow {
+            self.loud.saturating_add(1)
+        } else {
+            0
+        };
+        (self.loud >= 2).then(|| {
+            self.loud = 0;
+            std::mem::take(&mut self.pre)
+        })
+    }
+}
+
+impl Drop for Ear {
+    fn drop(&mut self) {
+        self.tx.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::*;
+
+    #[test]
+    fn the_floor_follows_a_video_under_the_words() {
+        let quiet: std::collections::VecDeque<u32> = std::iter::repeat_n(1, 40).collect();
+        assert!(SPEECH_PEAK.max(floor_of(&quiet) * OVER_FLOOR) == SPEECH_PEAK);
+        // A video at 10-14 %, speech on top at 40 %.
+        let video: std::collections::VecDeque<u32> =
+            (0..40).map(|i| if i % 3 == 0 { 40 } else { 10 + i % 5 }).collect();
+        let speech = SPEECH_PEAK.max(floor_of(&video) * OVER_FLOOR);
+        assert!(speech > 14 && speech < 40, "{speech}");
+        assert_eq!(floor_of(&std::iter::repeat_n(50, 5).collect()), 0, "too few polls");
+    }
+}

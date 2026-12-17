@@ -86,10 +86,57 @@ pub enum Line {
     Open {
         target: String,
     },
-    /// say, done, note, task, inspect, point: nothing is posted.
+    /// say, done, note, task, inspect, `point #N`: nothing is posted.
     NoInput {
         verb: String,
     },
+    /// Guide mode's showing lines: drawn on an overlay, never input.
+    Show(Show),
+}
+
+/// A drawing in frame pixels (`point X Y "label"`, `circle X Y R`,
+/// `arrow X1 Y1 X2 Y2 ["label"]`, `highlight|box X Y W H ["label"]`, `clear`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Show {
+    Point {
+        x: i64,
+        y: i64,
+        label: String,
+    },
+    Circle {
+        x: i64,
+        y: i64,
+        r: i64,
+    },
+    Arrow {
+        x1: i64,
+        y1: i64,
+        x2: i64,
+        y2: i64,
+        label: String,
+    },
+    Rect {
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+        label: String,
+    },
+    Clear,
+}
+
+pub const MAX_LABEL_CHARS: usize = 200;
+
+/// The optional quoted label after the numbers of a show line.
+pub fn label(rest: &str) -> Result<String, String> {
+    let Some(at) = rest.find(['"', '\'']) else {
+        return Ok(String::new());
+    };
+    let text = unquote(&rest[at..])?;
+    if text.chars().count() > MAX_LABEL_CHARS || text.chars().any(char::is_control) {
+        return Err("label too long or not plain text".into());
+    }
+    Ok(text)
 }
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
@@ -114,7 +161,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Show(_))
     }
 }
 
@@ -335,6 +382,31 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
+        "point" if !rest.starts_with('#') => Line::Show(Show::Point {
+            x: int(toks.next())?,
+            y: int(toks.next())?,
+            label: label(rest)?,
+        }),
+        "circle" => Line::Show(Show::Circle {
+            x: int(toks.next())?,
+            y: int(toks.next())?,
+            r: int(toks.next())?,
+        }),
+        "arrow" => Line::Show(Show::Arrow {
+            x1: int(toks.next())?,
+            y1: int(toks.next())?,
+            x2: int(toks.next())?,
+            y2: int(toks.next())?,
+            label: label(rest)?,
+        }),
+        "highlight" | "box" => Line::Show(Show::Rect {
+            x: int(toks.next())?,
+            y: int(toks.next())?,
+            w: int(toks.next())?,
+            h: int(toks.next())?,
+            label: label(rest)?,
+        }),
+        "clear" => Line::Show(Show::Clear),
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),

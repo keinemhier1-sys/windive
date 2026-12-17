@@ -5,6 +5,8 @@ public enum EventType {
     // client -> brain
     public static let sessionCreate = "session.create"
     public static let inputTextAppend = "input.text.append"
+    /// The user's words for the running task: a correction, never a new task.
+    public static let inputTextSteer = "input.text.steer"
     public static let inputAudioEnd = "input.audio.end"
     public static let commandResults = "computer.command.results"
     public static let inputNack = "computer.input.nack"

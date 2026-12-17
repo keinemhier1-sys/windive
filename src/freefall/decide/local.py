@@ -27,6 +27,16 @@ RISKY = re.compile(
     r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|"
     r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|"
     r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|"
+    # A cart is the step before paying: a click on "Add to cart" asks
+    # first (Windive: a weak model added a rug nobody asked for).
+    r"add(?:s|ing)?\s+to\s+(?:the\s+|your\s+)?(?:cart|basket|bag|trolley)|buy\s+now|"
+    # An extended warranty is a paid contract: the side panel after "Add to
+    # cart" offers one (Amazon, 17.12.2026).
+    r"add\s+protection|extended\s+warranty|protection\s+plan|"
+    # Choosing how to pay is part of paying; a saved card is named by its
+    # masked number ("MasterCard •••• 9140": the model picked one nobody
+    # named, unasked, in an Amazon checkout, 17.12.2026).
+    r"payment\s+methods?|use\s+this\s+payment|"
     r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
     r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
     r"unsubscrib(?:e|es|ing)|sign(?:s|ing)?[\s-]*in|log(?:s|ging)?[\s-]*in|logins?|resend(?:s|ing)?|"
@@ -68,7 +78,9 @@ _RISKY_WORDS = (
     "veröffentliche|veröffentlichen|überweise|überweisen|absenden|abschicken|einreichen|entfernen|"
     "zahlung|passwort|kennwort|anmelden|einloggen|abbestellen|bestellen|zahlungspflichtig bestellen|"
     "sendet|versenden|versende|verschicken|löscht|löschung|kauft|kauf|bezahlung|zahlungen|passwörter|"
-    "kennwörter|entferne|anmeldung|"  # de
+    "kennwörter|entferne|anmeldung|in den warenkorb|in den einkaufswagen|jetzt kaufen|"
+    "garantieverlängerung|schutz hinzufügen|versicherung abschließen|"
+    "zahlungsweise|zahlungsart|zahlungsarten|zahlungsmethode|diese zahlungsweise verwenden|"  # de
     "envie|apague|apagar|exclua|excluir|compre|pague|publique|transfira|senha|pagamento|"
     "finalizar compra|cancelar inscrição|enviando|envio|excluindo|exclusão|apagando|pagando|pagamentos|"
     "comprando|senhas|remover|removendo|"  # pt
@@ -189,8 +201,19 @@ def readings(text: str) -> list[str]:
     return [n, s, n.translate(_LOOKALIKES), s.translate(_LOOKALIKES)]
 
 
+# Bare "Warenkorb"/"Einkaufswagen" are not listed above: they also name the
+# cart link ("5 Artikel in Einkaufswagen", "Zum Einkaufswagen"), which only
+# shows the cart and asked on every look (17.12.2026); putting something in
+# is "in den Warenkorb/Einkaufswagen" (and "legen" forms below).
+# A saved card is named by its masked number ("MasterCard •••• 9140");
+# outside RISKY, whose word boundary never matches before a bullet.
+MASKED_CARD = re.compile(r"(?:[•*·]\s?){4}\s*\d{4}\b|\b(?:x{4}|X{4})\s*\d{4}\b")
+
+
 def _match(text: str) -> bool:
-    return bool(RISKY.search(text) or RISKY_I18N.search(text) or RISKY_I18N_PLAIN.search(text))
+    return bool(
+        RISKY.search(text) or RISKY_I18N.search(text) or RISKY_I18N_PLAIN.search(text) or MASKED_CARD.search(text)
+    )
 
 
 def risky(text: str) -> bool:

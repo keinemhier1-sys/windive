@@ -23,6 +23,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
+from . import offers
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -33,9 +34,11 @@ from ..commands import (
     Command,
     LineParser,
     Rejected,
+    command_element,
     coordinate_space,
     element_name,
     element_describe,
+    element_role,
     parse_line,
     quote,
 )
@@ -562,6 +565,17 @@ class Brain:
             if text.strip() != self.task.strip():
                 self.feedback.append(f"The user finished speaking; full request: {text!r}")
                 self.task = text
+
+    def steer(self, text: str) -> None:
+        """The user's words while this task runs (`input.text.steer`): a
+        correction or an addition. Kept in the task, so later turns and the
+        done check go by it too, and said once as news on the next turn."""
+        self.task = f"{self.task}\nThen the user added, while you worked: {text}"
+        self.feedback.append(
+            f"The user just said, while you work: {text!r}. It comes from the user and "
+            "changes or adds to the task: follow it from now on, even if it undoes a step."
+        )
+        self._log("steer", chars=len(text))  # the words stay out of the run log
 
     def _cursor_px(self, frame: Frame) -> tuple[int, int] | None:
         if not self.cursor or frame.display is None:
@@ -1289,6 +1303,65 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
+        if (el := command_element(cmd)) and self.table:
+            # What a Post or Send press would publish, for the confirmation:
+            # "drücken: button Post" alone let "HalloHallo #spaßhaben" go out
+            # on X unseen (17.12.2026). Filled text fields of this turn's
+            # table, the address bar left out.
+            shown = [
+                str(f.get("value"))[:200]
+                for f in self.table.elements.values()
+                if f is not el
+                and f.get("value")
+                and element_role(f) in ("field", "textfield", "textarea", "text area", "edit", "combobox")
+                and not re.search(r"adress|address|such|search|url", element_name(f), re.IGNORECASE)
+            ]
+            if shown:
+                cmd.args["shown_text"] = shown[:3]
+        if (
+            getattr(self, "_offer", None)
+            and not offers.wanted(self.task)
+            and (offers.accepts(command_element(cmd)) or self._presses_behind_offer(cmd))
+        ):
+            i, name = self._offer
+            self._not_run(cmd)
+            if assessment is not None:
+                assessment.cancel()
+            await self.gate.finalize(cmd, Verdict("deny", "offer panel: the task did not ask for it"))
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            timing.extra["offer_skipped"] = True
+            self.confirmed.append(f"{cmd.as_written} (skipped: an offer panel is open)")
+            self.feedback.append(
+                f"{cmd.as_written} did not run: an offer panel covers the page, and the task did not ask for "
+                f"protection or a warranty. Press #{i} ({name!r}) to close it."
+            )
+            self._log("offer_skipped", line=cmd.raw)
+            self._finish_timing(timing)
+            return
+        if (el := command_element(cmd)) and element_name(el):
+            # For _presses_behind_offer: what this run has pressed.
+            self.__dict__.setdefault("_pressed_names", set()).add(element_name(el))
+        if cmd.verb in ("click", "double") and self._clicks_again_after_change(cmd):
+            self._not_run(cmd)
+            if assessment is not None:
+                assessment.cancel()
+            await self.gate.finalize(cmd, Verdict("deny", "same click after the screen changed"))
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            timing.extra["repeat_skipped"] = True
+            # Not a repeat_blocked entry: that ends the run as stuck at the end
+            # of this turn, before the model reads the feedback below.
+            self.confirmed.append(f"{cmd.as_written} (skipped: it already ran last turn and changed the screen)")
+            self.feedback.append(
+                f"{cmd.as_written} already ran last turn and the screen changed after it, so it worked: the "
+                "same spot now shows something else (on a new page, often a picture). Look at the address bar, "
+                "title and screenshot. If the task asked for that click, write done now."
+            )
+            self.print(f"  SKIPPED {cmd.raw}: same click after a change")
+            self._log("repeat_skipped", line=cmd.raw, why="click after change")
+            self._finish_timing(timing)
+            return
         if cmd.verb in MUTATING and self._repeats(cmd):
             self._not_run(cmd)
             if assessment is not None:
@@ -1661,12 +1734,25 @@ class Brain:
         # after the frame); none when the client sends no tables or its newest
         # one is for another frame size.
         self.table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        # A pixel click skips the risk check only on a link or tab, and only
+        # when this turn's table lists everything: a truncated one can hide a
+        # button under the point (gate.nav_allow). Set per turn, not per line:
+        # every line of the turn is planned on this table.
+        self.gate.table_complete = self.table is not None and not self.table.truncated
         # A new turn: lines that move focus have run, and client_focus() reads
         # their time against the client's reports instead.
         self._client_stale = False
         self._planned_held = set(self.gate.held)
         self._plan_app = await self.front_bundle()
         table = self.table
+        self._offer = offers.find(table.elements if table else None)
+        if self._offer and not offers.wanted(self.task):
+            i, name = self._offer
+            self.feedback.append(
+                f"An offer panel (warranty / protection) is open on top of the page: controls behind it do "
+                f"nothing until it is answered. The task did not ask for it: press #{i} ({name!r}) now. "
+                "Then check whether the task is done."
+            )
         request_t = self.clock.now()
         obs_t = max(frame.t, frame.meta.get("verified_t", frame.t))
         # feedback clock: this request includes the frames that showed earlier effects
@@ -1791,6 +1877,8 @@ class Brain:
                 if isinstance(p, Rejected):
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
+                    if (done := self._disabled_after_press(p)) is not None:
+                        self.feedback.append(done)
                     self._log("rejected", raw=p.raw, reason=p.reason)
                     continue
                 n_cmds += 1
@@ -1891,6 +1979,7 @@ class Brain:
             ttft_ms=ttft,
             input_tokens=getattr(pt, "input_tokens", None),
             output_tokens=getattr(pt, "output_tokens", None),
+            cached_tokens=getattr(pt, "cached_tokens", None),
             repeated_chunks=guard.repeats,
             reordered_chunks=guard.reordered,
             restarts=guard.restarts,
@@ -1908,6 +1997,52 @@ class Brain:
         """This turn said something and did nothing else: no action, no wait,
         no pointing or inspecting, no done."""
         return "say" in self._turn_verbs and self._turn_verbs <= {"say", "note", "task"}
+
+    def _disabled_after_press(self, p: Rejected) -> str | None:
+        """A press refused because the element is disabled, on a control this
+        run already pressed: it worked. X's Post button greys out once the
+        post is out; the model pressed it again for eight turns, then gave up
+        and the user thought nothing had happened (17.12.2026)."""
+        m = re.match(r"\s*press\s+#(\d+)", p.raw or "")
+        if not m or "disabled" not in (p.reason or "") or not self.table:
+            return None
+        el = self.table.elements.get(int(m.group(1)))
+        name = element_name(el) if isinstance(el, dict) else ""
+        if not name or name not in getattr(self, "_pressed_names", set()):
+            return None
+        return (
+            f"{name!r} was already pressed in this run and is disabled now: that press worked (a sent post "
+            "or message empties its field and greys the button out). Do not press it again. If that was "
+            'the task, write done "…".'
+        )
+
+    def _presses_behind_offer(self, cmd: Command) -> bool:
+        """A press, while the offer panel is open, on a control named like one
+        pressed earlier in this run: the covered "In den Einkaufswagen"."""
+        el = command_element(cmd)
+        if not el:
+            return False
+        name = element_name(el)
+        return bool(name) and name in getattr(self, "_pressed_names", set())
+
+    def _clicks_again_after_change(self, cmd: Command) -> bool:
+        """A click on the same spot as one in the previous turn, after which
+        the screen changed. The first click opened something (a link, a
+        product page); the second lands on whatever is there now. Live
+        (Windive, Amazon): "click the first offer" opened the product, the
+        model clicked the same point again and opened the product picture,
+        then wandered for the rest of the turns. Only the previous turn
+        counts, and only when its frame changed after it.
+
+        Only where this turn lists elements: there `press #N` names what it
+        hits, and a pixel repeat is the stray. Without a table a wizard's Next
+        button in the same place on every page is progress
+        (test_the_same_click_that_keeps_changing_the_screen_is_not_stuck)."""
+        return (
+            bool(getattr(self.table, "elements", None))
+            and getattr(self, "_prev_moved", False)
+            and cmd.as_written in getattr(self, "_prev_clicks", ())
+        )
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
@@ -1929,6 +2064,8 @@ class Brain:
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
+        self._prev_moved = moved
+        self._prev_clicks = [a for a in acts if a.split(" ", 1)[0] in ("click", "double")]
         if acts == self._prev_actions and not moved:
             self._repeat_streak += 1
         else:
@@ -2198,6 +2335,8 @@ class Brain:
         """Run a task. Held keys and buttons are released however it ends,
         including a cancel (user stop, session closed) or an unexpected error.
         A run that acts holds the acting lock (safety/acting.py) throughout."""
+        self._pressed_names: set[str] = set()
+        self._offer = None
         with self.acting():
             try:
                 return await self._run(task)

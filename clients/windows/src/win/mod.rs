@@ -1,6 +1,8 @@
 //! The real Windows backends. Compiled on Windows only; every decision they
 //! make lives in the OS-neutral modules next to this one, tested on any OS.
 
+pub mod activity;
+pub mod apps;
 pub mod ax;
 pub mod capture;
 pub mod input;

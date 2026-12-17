@@ -175,6 +175,72 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
 
 impl Accessibility for WinAx {
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        let nodes = self.tree_once(target, region, frame)?;
+        // Chromium builds a page's accessibility tree only once a client
+        // asks for it: the first read after a page load holds the browser's
+        // own bar and no page, and the model clicked by eye into the void
+        // (X opened the user's profile instead of the post box, Edge,
+        // 17.12.2026). The first read wakes it; read again a little later.
+        if is_chromium(target.pid) && !self.last.iter().any(has_page) {
+            for wait in [250, 500] {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                let again = self.tree_once(target, region, frame)?;
+                if self.last.iter().any(has_page) {
+                    return Ok(again);
+                }
+            }
+        }
+        Ok(nodes)
+    }
+
+    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        self.act_once(target, element, action)
+    }
+}
+
+/// How much of `r` (`[x, y, w, h]`) lies under `by`, 0..1.
+fn covered(r: [f64; 4], by: [f64; 4]) -> f64 {
+    let w = (r[0] + r[2]).min(by[0] + by[2]) - r[0].max(by[0]);
+    let h = (r[1] + r[3]).min(by[1] + by[3]) - r[1].max(by[1]);
+    let area = r[2] * r[3];
+    if w <= 0.0 || h <= 0.0 || area <= 0.0 {
+        0.0
+    } else {
+        w * h / area
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_window_under_another_of_the_same_size_is_covered() {
+        assert!(super::covered([8.0, 8.0, 1900.0, 1000.0], [0.0, 0.0, 1900.0, 1000.0]) > 0.98);
+        assert_eq!(
+            super::covered([0.0, 0.0, 100.0, 100.0], [200.0, 0.0, 100.0, 100.0]),
+            0.0
+        );
+        // A small dialog on top does not hide the big window under it.
+        assert!(super::covered([0.0, 0.0, 1900.0, 1000.0], [800.0, 400.0, 300.0, 200.0]) < 0.1);
+    }
+}
+
+/// A Chromium-based browser, whose page tree starts out empty.
+fn is_chromium(pid: u32) -> bool {
+    probe::image_path(pid).is_some_and(|p| {
+        matches!(
+            super::apps::stem(&p).to_lowercase().as_str(),
+            "chrome" | "msedge" | "brave" | "opera" | "vivaldi" | "chromium"
+        )
+    })
+}
+
+/// A web document with something in it.
+fn has_page(e: &UiaElement) -> bool {
+    (uia::role(e.control_type) == "document" && !e.children.is_empty()) || e.children.iter().any(has_page)
+}
+
+impl WinAx {
+    fn tree_once(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.store.clear();
         self.last.clear();
         if probe::start_time(target.pid) != Some(target.start_time) {
@@ -182,7 +248,17 @@ impl Accessibility for WinAx {
         }
         // Only the target's own top-level windows: no other process is read.
         let windows = probe::windows();
-        for (hwnd, _) in winlist::paint_order(&windows, target).into_iter().rev() {
+        // Upper windows first. A window that lies almost wholly under one
+        // already read is hidden: its elements doubled every control (two
+        // Edge windows with X, 8 px apart, 151 elements and a click on the
+        // profile, 17.12.2026). Dialogs and popups on top are smaller and
+        // still read.
+        let mut above: Vec<[f64; 4]> = Vec::new();
+        for (hwnd, rect) in winlist::paint_order(&windows, target).into_iter().rev() {
+            if above.iter().any(|a| covered(rect, *a) >= 0.85) {
+                continue;
+            }
+            above.push(rect);
             // A Store app is read from its CoreWindow: the frame around it
             // belongs to the frame host, and to_ax drops other processes' nodes.
             let (pid, root) = probe::owner_of(probe::hwnd(hwnd));
@@ -202,7 +278,12 @@ impl Accessibility for WinAx {
         Ok(self.last.iter().map(|e| uia::to_ax(e, &start)).collect())
     }
 
-    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+    fn act_once(
+        &mut self,
+        target: TargetBinding,
+        element: &AxElement,
+        action: &AxAction,
+    ) -> Result<&'static str, String> {
         let start = probe::memo_start_time();
         let found = uia::locate(&self.last, element, &start, target)
             .ok_or("stale_target")?
@@ -221,14 +302,33 @@ impl Accessibility for WinAx {
                 if let Some(p) = &p
                     && p.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true)
                 {
-                    return Err("bad_command: the field is read-only".into());
+                    return Err("field_read_only: the field is read-only".into());
                 }
                 p.and_then(|p| p.CurrentValue().ok()).map(|v| v.to_string())
             }
         } else {
             None
         };
-        let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        // Windive lets Background mode bring the app to the front for a
+        // field it must type into ("press #N" on Outlook's subject was
+        // refused, 17.12.2026); plain Freefall keeps refusing.
+        let front_ok = super::input::SHORTCUTS_TO_FRONT.load(std::sync::atomic::Ordering::Relaxed);
+        let act = uia::plan_act(&e, action, current.as_deref(), self.background && !front_ok)?;
+        if self.background && front_ok && act == UiaAct::Focus {
+            super::apps::bring_forward(target.pid);
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        // The element's centre on screen, for a companion that shows where
+        // the agent acts (win/activity.rs).
+        // SAFETY: a plain property read on a live element of the target.
+        if let Ok(r) = unsafe { live.CurrentBoundingRectangle() }
+            && r.right > r.left
+        {
+            super::activity::emit(super::activity::Activity::Point {
+                x: (r.left + r.right) / 2,
+                y: (r.top + r.bottom) / 2,
+            });
+        }
         // SAFETY: pattern calls on a live element of the bound target.
         unsafe {
             match &act {

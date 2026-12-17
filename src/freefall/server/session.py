@@ -53,6 +53,7 @@ WARM_VENDORS = {"chatgpt", "codex"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
+MAX_STEER_CHARS = 500  # a spoken or typed correction, as in the protocol
 
 
 class LiveStartError(ValueError):
@@ -708,6 +709,17 @@ class Session:
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
                 await self.start(d["text"], user=not replay)
+            case "input.text.steer":
+                # The user's words while a task runs ("nein, die andere Mail"):
+                # they go to that task's planner, never start a new one (a
+                # new task would only be refused as busy, or stop this one).
+                text = d.get("text")
+                if not isinstance(text, str) or not text.strip() or len(text) > MAX_STEER_CHARS:
+                    raise ValueError("invalid steer text")
+                if self.planning is None:
+                    await self.emit("error", code="no_task", message="No task is running")
+                    return
+                self.planning.steer(text.strip())
             case "client.state":
                 held = d.get("held", [])
                 if not isinstance(held, list) or not all(isinstance(k, str) for k in held):

@@ -730,6 +730,19 @@ TEXT_VERBS = {"type", "el_type"}
 # editors), and so is AXComboBox (a select-style combo box picks an option,
 # such as Delete, from one typed letter).
 FAST_INPUT_ROLES = {"AXTextField", "AXSearchField"}
+# Navigation tier (Windive, 17.12.2026): one plain left click on a named link
+# or tab only goes somewhere: it cannot send, delete or pay, and the risk
+# decider took about a second per click (half of every step). A link whose
+# name holds a risk word ("Jetzt kaufen", "Konto löschen"), sits in a dialog,
+# or has no readable name still goes to the decider. Buttons always do.
+NAV_ROLES = {"link", "tab", "AXLink", "AXTab"}
+# Names the risk words miss but that may cost money or an account: these
+# links still go to the decider.
+NAV_CAREFUL = re.compile(
+    r"kündig|kuendig|abonn|\babo\b|kasse|checkout|vertrag|upgrade|premium|probe|trial|subscri|cancel"
+    r"|zahlung|payment|konto|account|abmeld|logout|log out|sign out|install|download|herunterlad",
+    re.IGNORECASE,
+)
 FAST_VERBS = {"el_press", "el_type"}
 # A fast line goes to the client with `ax_only`: if the field refuses AX
 # focus, the client refuses the line with this error instead of clicking or
@@ -890,6 +903,9 @@ class SafetyGate:
         fast_path: bool = True,
     ):
         self.fast_path = fast_path
+        # Whether the element table of the current turn is complete (set by
+        # the brain each turn); a pixel click's nav path needs it.
+        self.table_complete = False
         # The client's OS (session.create); None: the brain's own OS.
         self.platform = resolve_platform(platform)
         self.decider = decider
@@ -1109,6 +1125,32 @@ class SafetyGate:
         what = element_describe(el)
         return f"focuses {what}" if cmd.verb == "el_press" else f"one line into {what}"
 
+    def nav_allow(
+        self, cmd: Command, targets: Sequence[dict] = (), held: Iterable[str] = (), table_complete: bool = False
+    ) -> str | None:
+        """Navigation tier: why a click needs no decider call, or None (see
+        NAV_ROLES). Fails closed on anything but one clear link or tab."""
+        if not self.fast_path or self.mode == "off" or self.held_keys(held) or self.mouse_held(held):
+            return None
+        a = cmd.args
+        if cmd.verb == "click":
+            if not table_complete or a.get("button") != "left" or a.get("count", 1) != 1 or len(targets) != 1:
+                return None
+            el = targets[0]
+        elif cmd.verb == "el_press":
+            el = command_element(cmd)
+        else:
+            return None
+        if not isinstance(el, dict) or str(el.get("role") or "") not in NAV_ROLES:
+            return None
+        if not element_name(el) or element_dialog(el) or self.floor(cmd, "", [el]):
+            return None
+        # Digits are fine in a link ("LG 55 Zoll"); only the letters decide.
+        names = [re.sub(r"\d", "", n) for n in element_names(el)]
+        if not names or not all(fast_name_ok(n) and not NAV_CAREFUL.search(n) for n in names):
+            return None
+        return f"opens {element_describe(el)}"
+
     async def risk(
         self, cmd: Command, frame: Frame | None, context: str, under: str = "", targets: Sequence[dict] = ()
     ) -> tuple[float | None, float, str]:
@@ -1204,6 +1246,10 @@ class SafetyGate:
             why = self.fast_allow(cmd, held) if allow_fast else None
             if why is not None:
                 return Verdict("allow", f"fast path: {why}", None, 0.0, "fast path", fast=True)
+            nav = self.nav_allow(cmd, targets, held, self.table_complete) if allow_fast else None
+            if nav is not None:
+                # Not `fast`: that sends the line AX-only (focus, no click).
+                return Verdict("allow", f"nav path: {nav}", None, 0.0, "nav path")
             score, ms, backend = await self.risk(cmd, frame, context, under, targets)
             floor = self.floor(cmd, under, targets)
             if not floor and presses_focus(cmd) and not command_element(cmd) and not targets and not under:

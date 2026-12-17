@@ -1,0 +1,2310 @@
+//! The Win32 side of Windive: tray icon, shortcut, task window, brain.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use freefall_client_core::protocol::Mode;
+use freefall_client_core::runner::Args;
+use freefall_windows::brain::{self, StartedBrain};
+use freefall_windows::win::{self, apps};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, DEFAULT_CHARSET, HFONT, OUT_DEFAULT_PRECIS,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, SetFocus, VK_ESCAPE, VK_RETURN, VK_SPACE,
+};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    SetWindowSubclass, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, w};
+
+use crate::companion::{self, Mood};
+use crate::{audio, look, settings, setup, task, vault, wake};
+
+/// Right Ctrl alone is a talk key too: held, Windive listens. Pressed with
+/// another key (Ctrl+C with the right hand) it stays an ordinary Ctrl and
+/// the recording is thrown away. A low-level hook, because RegisterHotKey
+/// cannot take a modifier on its own or tell left from right.
+static PTT_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PTT_OTHER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MAIN_RAW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use std::sync::atomic::Ordering::Relaxed;
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_RCONTROL;
+    if code == HC_ACTION as i32 {
+        // SAFETY: for HC_ACTION, lp points to a KBDLLHOOKSTRUCT.
+        let k = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
+        let msg = wp.0 as u32;
+        let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+        let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+        // Keys Windive (or anyone) injects are not the user talking.
+        let injected = k.flags.0 & LLKHF_INJECTED.0 != 0;
+        if !injected && k.vkCode == VK_RCONTROL.0 as u32 {
+            if down && !PTT_HELD.swap(true, Relaxed) {
+                PTT_OTHER.store(false, Relaxed);
+                // SAFETY: a plain post to Windive's main window.
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd(MAIN_RAW.load(Relaxed))), WM_PTT, WPARAM(0), LPARAM(0));
+                }
+            } else if up {
+                PTT_HELD.store(false, Relaxed);
+            }
+        } else if down && PTT_HELD.load(Relaxed) {
+            PTT_OTHER.store(true, Relaxed);
+        }
+    }
+    // SAFETY: passing the event on, as every hook must.
+    unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_LINE: u32 = WM_APP + 2;
+const WM_DONE: u32 = WM_APP + 3;
+const WM_SUBMIT: u32 = WM_APP + 4;
+const WM_STATUS: u32 = WM_APP + 5;
+/// Shows the task window (the worker asks for it before Guide runs).
+const WM_SHOW_POPUP: u32 = WM_APP + 6;
+/// From the worker before a Drive run: step aside.
+const WM_HIDE_POPUP: u32 = WM_APP + 7;
+/// From the setup window: keys were saved or removed.
+const WM_KEYS_CHANGED: u32 = WM_APP + 8;
+/// From the wake listener: "Hey Jarvis" was heard.
+const WM_WAKE: u32 = WM_APP + 9;
+/// From the wake listener or its setup: a boxed "ready", "installed",
+/// "error:<text>" or "installerror:<text>".
+const WM_WAKE_INFO: u32 = WM_APP + 10;
+/// From the keyboard hook: right Ctrl went down on its own.
+const WM_PTT: u32 = WM_APP + 11;
+/// "Danke" heard in conversation mode: stop listening without the wake word.
+const WM_FOLLOW_END: u32 = WM_APP + 12;
+/// Words to run as a task (a correction that came after its task ended).
+const WM_RUN_TEXT: u32 = WM_APP + 13;
+
+const ID_SHOW: usize = 1;
+const ID_PROBE: usize = 10;
+const ID_ACT: usize = 11;
+const ID_GUIDE: usize = 12;
+const ID_DRIVE: usize = 13;
+const ID_AUTOSTART: usize = 20;
+const ID_SETUP: usize = 21;
+const ID_WAKE: usize = 22;
+const ID_COMPANION: usize = 23;
+const ID_MEMORY: usize = 24;
+const ID_FORGET: usize = 25;
+const ID_SPEAK: usize = 26;
+const ID_CONVERSATION: usize = 27;
+const ID_KEYWORD: usize = 28;
+const ID_DUCK: usize = 29;
+/// "Nochmal …": the last tasks from memory, ID_AGAIN + index.
+const ID_AGAIN: usize = 200;
+const ID_QUIT: usize = 99;
+const TIMER_FOREGROUND: usize = 7;
+const TIMER_TALK: usize = 8;
+const TIMER_WAKE: usize = 9;
+/// Conversation mode: how long Windive keeps listening without the wake
+/// word after the last request or the end of the last task.
+const FOLLOW: Duration = Duration::from_secs(20);
+/// The wake word is on but the microphone was missing: try again.
+const TIMER_EAR_RETRY: usize = 10;
+/// Shorter than this is a tap: the task window opens for typing.
+const TALK_MIN: Duration = Duration::from_millis(450);
+/// The language Freefall's speech-to-text listens for.
+const TALK_LANGUAGE: &str = "de";
+// Edit-control messages and the window colour index (Win32_UI_Controls and
+// Gdi would pull in a whole feature for three numbers).
+const EM_SETSEL: u32 = 0x00B1;
+const EM_REPLACESEL: u32 = 0x00C2;
+const COLOR_WINDOW: isize = 5;
+
+/// Windive's own brain port, apart from Freefall's 8765, so a brain started
+/// by hand with another model never answers Windive's tasks.
+const BRAIN_URL: &str = "ws://127.0.0.1:8799/v1/session";
+/// The longest a task may run before the client gives up on it.
+const TASK_SECONDS: u64 = 180;
+
+struct State {
+    main: isize,
+    popup: isize,
+    label: isize,
+    input: isize,
+    output: isize,
+    mode: Mode,
+    /// The last app in front that is not Windive (or the shell).
+    last_app: Option<String>,
+    /// The app the task window was opened for.
+    target: Option<String>,
+    /// The app the last task ran in, and when it ended.
+    worked_in: Option<(String, Instant)>,
+    busy: bool,
+    /// The site Windive last opened, for "suche nach ..." there.
+    site: Option<String>,
+    model: String,
+    brain: String,
+    hotkey: &'static str,
+    /// Keys changed during a task: start the brain anew when it is done.
+    restart_pending: bool,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    main: 0,
+    popup: 0,
+    label: 0,
+    input: 0,
+    output: 0,
+    mode: Mode::DryRun,
+    last_app: None,
+    target: None,
+    worked_in: None,
+    busy: false,
+    site: None,
+    model: String::new(),
+    brain: String::new(),
+    hotkey: "Strg+Leertaste",
+    restart_pending: false,
+});
+
+static BRAIN: Mutex<Option<StartedBrain>> = Mutex::new(None);
+/// The keys the brain was started with, for it and speech-to-text.
+static KEYS: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
+
+fn keys() -> Vec<(&'static str, String)> {
+    KEYS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+thread_local! {
+    /// The microphone while the shortcut is held (UI thread only).
+    static TALK: std::cell::RefCell<Option<(audio::Recorder, std::time::Instant, u16)>> =
+        const { std::cell::RefCell::new(None) };
+    /// The open microphone of the wake word, when it is on (UI thread only).
+    static EAR: std::cell::RefCell<Option<wake::Ear>> = const { std::cell::RefCell::new(None) };
+    /// Set while the wake word waits for a microphone (said once, not every 5 s).
+    static EAR_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When the always-open microphone was last reopened because it stalled.
+    static EAR_RESTART: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// Learning the own code word: the takes so far (UI thread only).
+    static ENROLL: std::cell::RefCell<Option<Vec<Vec<u8>>>> = const { std::cell::RefCell::new(None) };
+    /// Conversation mode was on at the last poll (to say when it ends).
+    static WAS_FOLLOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn hwnd(raw: isize) -> HWND {
+    HWND(raw as *mut core::ffi::c_void)
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn scale(px: i32) -> i32 {
+    // SAFETY: plain query.
+    let dpi = unsafe { GetDpiForSystem() } as i32;
+    px * dpi / 96
+}
+
+fn mode_name(m: Mode) -> &'static str {
+    match m {
+        Mode::DryRun => "Probe (zeigt nur, klickt nicht)",
+        Mode::Background => "Handeln (klickt und tippt)",
+        Mode::Guide => "Zeigen (erklärt, klickt nie)",
+        Mode::Drive => "Steuern (echte Maus und Tastatur)",
+    }
+}
+
+pub fn run() {
+    // SAFETY: process-wide setting before any window exists.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    // A second Windive would fight over the shortcut and the brain port;
+    // starting it again opens the running one's task window instead.
+    // SAFETY: plain query by class name and a post to that window.
+    if let Ok(running) = unsafe { FindWindowW(w!("WindiveMain"), PCWSTR::null()) }
+        && !running.0.is_null()
+    {
+        let wanted = if setup_asked() {
+            WPARAM(ID_SETUP)
+        } else {
+            WPARAM(ID_SHOW)
+        };
+        unsafe {
+            let _ = PostMessageW(Some(running), WM_COMMAND, wanted, LPARAM(0));
+        }
+        return;
+    }
+    // Volumes a crash left lowered (duck.rs) come back first.
+    crate::duck::recover();
+    // SAFETY: standard window setup on this thread; every pointer passed
+    // lives for the call.
+    unsafe {
+        let instance = GetModuleHandleW(None).unwrap_or_default();
+        let main_class = WNDCLASSW {
+            lpfnWndProc: Some(main_proc),
+            hInstance: instance.into(),
+            lpszClassName: w!("WindiveMain"),
+            ..Default::default()
+        };
+        RegisterClassW(&main_class);
+        let popup_class = WNDCLASSW {
+            lpfnWndProc: Some(popup_proc),
+            hInstance: instance.into(),
+            lpszClassName: w!("WindivePopup"),
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH((COLOR_WINDOW + 1) as *mut _),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&popup_class);
+
+        let main = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("WindiveMain"),
+            w!("Windive"),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+        .expect("main window");
+        {
+            let mut s = state();
+            s.main = main.0 as isize;
+            s.mode = settings::load_mode();
+        }
+
+        create_popup(instance.into());
+        add_tray(main);
+        register_hotkey(main);
+        MAIN_RAW.store(main.0 as isize, std::sync::atomic::Ordering::Relaxed);
+        let _ = SetWindowsHookExW(WH_KEYBOARD_LL, Some(key_hook), Some(instance.into()), 0);
+        let _ = SetTimer(Some(main), TIMER_FOREGROUND, 400, None);
+        start_brain(main);
+        // No key anywhere: nothing would work, so the setup comes first.
+        if keys().is_empty() || setup_asked() {
+            open_setup(main);
+        }
+        if settings::wake_on() {
+            enable_wake(main);
+        }
+        // Started by hand: show the window, so the start is seen. Started
+        // with Windows (--autostart): stay quiet in the tray.
+        if !std::env::args().any(|a| a == "--autostart") {
+            show_popup();
+            let hotkey = state().hotkey;
+            append(&format!(
+                "Windive ist bereit. Sprechen: rechte Strg-Taste halten (oder ein Startwort, im Menü am Symbol). Tippen: {hotkey}."
+            ));
+        }
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if setup::dialog_message(&msg) {
+                continue;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        remove_tray(main);
+    }
+    // Dropping the brain stops it.
+    BRAIN.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+unsafe fn create_popup(instance: windows::Win32::Foundation::HINSTANCE) {
+    let (w, h) = (scale(620), scale(360));
+    let mut work = RECT::default();
+    // SAFETY: valid out pointer.
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut work as *mut RECT as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    let x = work.right - w - scale(16);
+    let y = work.bottom - h - scale(16);
+    // SAFETY: window creation with valid class names and parent handles.
+    unsafe {
+        let popup = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            w!("WindivePopup"),
+            w!("Windive"),
+            WS_POPUP | WS_CAPTION | WS_SYSMENU,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+        .expect("popup");
+        let font = ui_font();
+        let mut client = RECT::default();
+        let _ = GetClientRect(popup, &mut client);
+        let cw = client.right - scale(24);
+        let child = |class: PCWSTR, style: u32, x: i32, y: i32, w: i32, h: i32| {
+            let c = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                PCWSTR::null(),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style),
+                x,
+                y,
+                w,
+                h,
+                Some(popup),
+                None,
+                Some(instance),
+                None,
+            )
+            .expect("control");
+            set_font(c, font);
+            c
+        };
+        let label = child(w!("STATIC"), 0, scale(12), scale(10), cw, scale(40));
+        let input = child(
+            w!("EDIT"),
+            (WS_BORDER.0 | WS_TABSTOP.0) | ES_AUTOHSCROLL as u32,
+            scale(12),
+            scale(54),
+            cw,
+            scale(30),
+        );
+        let output = child(
+            w!("EDIT"),
+            (WS_BORDER.0 | WS_VSCROLL.0) | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
+            scale(12),
+            scale(94),
+            cw,
+            client.bottom - scale(106),
+        );
+        let _ = SetWindowSubclass(input, Some(input_proc), 1, 0);
+        let mut s = state();
+        s.popup = popup.0 as isize;
+        s.label = label.0 as isize;
+        s.input = input.0 as isize;
+        s.output = output.0 as isize;
+        drop(s);
+        // Windi: flies to each click and press the agent makes.
+        companion::set_on(settings::companion_on());
+        companion::create(popup.0 as isize, scale(88));
+        if companion::demo_asked() {
+            companion::demo();
+        }
+        // Handeln: a shortcut the brain sends (Ctrl+T, Ctrl+N) brings the
+        // bound app to the front and goes out as real keys.
+        freefall_windows::win::input::SHORTCUTS_TO_FRONT.store(true, std::sync::atomic::Ordering::Relaxed);
+        // And "press #N" on a text field: the app comes forward, the field
+        // gets the focus.
+        freefall_client_core::session::FOCUS_TO_FRONT.store(true, std::sync::atomic::Ordering::Relaxed);
+        freefall_windows::win::activity::listen(|a| match a {
+            freefall_windows::win::activity::Activity::Point { x, y } => companion::act_at(x, y),
+            freefall_windows::win::activity::Activity::Keys => companion::set_mood(Mood::Acting),
+        });
+        // Guide mode ("Zeigen"): what the brain points at and draws shows on
+        // screen, and Windi flies to each pointed place.
+        crate::ink::create(scale(96) as f32 / 96.0);
+        freefall_client_core::show::listen(|s| {
+            use freefall_client_core::show::Shown;
+            match &s {
+                Shown::Point { x, y, .. } | Shown::Circle { x, y, .. } => companion::act_at(*x as i32, *y as i32),
+                Shown::Arrow { x2, y2, .. } => companion::act_at(*x2 as i32, *y2 as i32),
+                Shown::Rect { x, y, w, h, .. } => companion::act_at((x + w / 2.0) as i32, (y + h / 2.0) as i32),
+                Shown::Clear => {}
+            }
+            crate::ink::push(s);
+        });
+    }
+}
+
+/// Segoe UI at the system scale, made once and shared by all windows.
+fn ui_font() -> HFONT {
+    static FONT: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    // SAFETY: a font object that lives until the process ends.
+    HFONT(*FONT.get_or_init(|| unsafe {
+        CreateFontW(
+            -scale(15),
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        )
+        .0 as isize
+    }) as *mut _)
+}
+
+fn set_font(h: HWND, font: HFONT) {
+    // SAFETY: WM_SETFONT on a live control.
+    unsafe {
+        SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+    }
+}
+
+fn tray_data(main: HWND) -> NOTIFYICONDATAW {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: main,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY,
+        ..Default::default()
+    };
+    nid.hIcon = tray_icon();
+    let s = state();
+    let tip = format!(
+        "Windive – {} – {} – {}",
+        s.hotkey,
+        short_mode(s.mode),
+        if s.brain.is_empty() { "startet …" } else { &s.brain }
+    );
+    for (i, c) in tip.encode_utf16().take(nid.szTip.len() - 1).enumerate() {
+        nid.szTip[i] = c;
+    }
+    nid
+}
+
+fn add_tray(main: HWND) {
+    let nid = tray_data(main);
+    // SAFETY: nid is fully initialised.
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+}
+
+fn update_tray(main: HWND) {
+    let nid = tray_data(main);
+    // SAFETY: nid is fully initialised.
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
+fn remove_tray(main: HWND) {
+    let nid = tray_data(main);
+    // SAFETY: nid is fully initialised.
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+    }
+}
+
+fn register_hotkey(main: HWND) {
+    // SAFETY: plain registration for this window.
+    unsafe {
+        if RegisterHotKey(Some(main), 1, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok() {
+            state().hotkey = "Strg+Leertaste";
+        } else if RegisterHotKey(Some(main), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok() {
+            state().hotkey = "Strg+Alt+Leertaste";
+        } else {
+            state().hotkey = "Klick aufs Symbol";
+        }
+    }
+}
+
+/// Keys removed in the setup during this run. The process environment is a
+/// copy from Windive's start and would bring them back until the next login.
+static FORGOTTEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Called by the setup after "Entfernen".
+pub fn forget_key(name: &'static str) {
+    FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner()).push(name);
+}
+
+/// An API key: from the Windows vault (set in the setup), else the old way,
+/// an environment variable of this process or, when Windive was started
+/// before it was set, of the user in the registry.
+fn key(name: &str) -> Option<String> {
+    if let Some(v) = vault::read(name) {
+        return Some(v);
+    }
+    if FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner()).contains(&name) {
+        return None;
+    }
+    if let Ok(v) = std::env::var(name)
+        && !v.trim().is_empty()
+    {
+        return Some(v.trim().to_string());
+    }
+    settings::user_var(name)
+}
+
+/// Freefall's brain Python: WINDIVE_PYTHON, then a Freefall install next to
+/// Windive (`..\brain\python`), then the Freefall MSI's folder.
+fn python() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("WINDIVE_PYTHON")
+        && Path::new(&p).is_file()
+    {
+        return Some(p.into());
+    }
+    let exe = std::env::current_exe().ok()?;
+    if let Some(p) = brain::bundled_python(&exe) {
+        return Some(p);
+    }
+    let installed = Path::new(r"C:\Program Files\Freefall\brain\python\python.exe");
+    installed.is_file().then(|| installed.to_path_buf())
+}
+
+/// Windive's own copy of the brain's Python code (with its fixes):
+/// WINDIVE_BRAIN_SRC, then `brain-src` next to Windive, then the source tree
+/// it was built from. None: the installed Freefall package as it is.
+pub fn brain_src() -> Option<PathBuf> {
+    let has = |p: &Path| p.join("freefall").join("cli.py").is_file();
+    if let Ok(p) = std::env::var("WINDIVE_BRAIN_SRC")
+        && has(Path::new(&p))
+    {
+        return Some(p.into());
+    }
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("brain-src")))
+        && has(&dir)
+    {
+        return Some(dir);
+    }
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("src");
+    has(&built).then_some(built)
+}
+
+/// The brain command: as Freefall's own launcher (isolated Python, exits
+/// with Windive), but importing Windive's brain code first when there is one.
+fn brain_command(py: &Path, addr: std::net::SocketAddr) -> Command {
+    let Some(src) = brain_src() else {
+        return brain::command(py, addr);
+    };
+    let mut cmd = Command::new(py);
+    cmd.args(["-I", "-B", "-c", BRAIN_BOOT])
+        .arg(&src)
+        .args(["serve", "--host"])
+        .arg(addr.ip().to_string())
+        .arg("--port")
+        .arg(addr.port().to_string())
+        .env("FREEFALL_EXIT_WITH_APP", "1")
+        .env_remove("FREEFALL_OWNER_TOKEN");
+    cmd
+}
+
+/// `python -I -c BRAIN_BOOT <src> serve ...`: -I keeps PYTHONPATH and user
+/// site-packages out, so the source folder is put on the path here.
+const BRAIN_BOOT: &str = "import sys; sys.path.insert(0, sys.argv.pop(1));                           from freefall.cli import main; sys.exit(main(sys.argv[1:]))";
+
+/// Stops the brain and starts it with the keys as they are now.
+fn restart_brain(main: HWND) {
+    if state().busy {
+        state().restart_pending = true;
+        append("Neue Schlüssel gelten, sobald der laufende Auftrag fertig ist.");
+        return;
+    }
+    state().restart_pending = false;
+    // Dropping it stops the process.
+    let had = BRAIN.lock().unwrap_or_else(|e| e.into_inner()).take().is_some();
+    state().brain = "Gehirn startet neu …".into();
+    refresh_label();
+    start_brain_after(main, had);
+}
+
+fn start_brain(main: HWND) {
+    start_brain_after(main, false);
+}
+
+/// `stopped`: a brain of ours was just stopped; wait for its port to close.
+fn start_brain_after(main: HWND, stopped: bool) {
+    let keys: Vec<(&'static str, String)> = task::KEY_VARS.iter().filter_map(|k| key(k).map(|v| (*k, v))).collect();
+    *KEYS.lock().unwrap_or_else(|e| e.into_inner()) = keys.clone();
+    let has = |k: &str| keys.iter().any(|(n, _)| *n == k);
+    let (spec, label) = task::provider(has);
+    let (decider, decider_label) = task::decider(has);
+    let fallback = task::fallback(spec, has);
+    state().model = match decider_label {
+        Some(d) => format!("{label} + {d}"),
+        None => label.to_string(),
+    };
+    let main_raw = main.0 as isize;
+    std::thread::spawn(move || {
+        let status = (|| -> Result<String, String> {
+            let addr = freefall_client_core::transport::loopback_addr(BRAIN_URL)?;
+            if keys.is_empty() {
+                return Err("kein API-Schlüssel – im Menü am Symbol: Einrichtung …".into());
+            }
+            for _ in 0..50 {
+                if !stopped || !brain::listening(addr) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if brain::listening(addr) {
+                return Ok(format!("{label} (Gehirn lief schon)"));
+            }
+            let py =
+                python().ok_or("Freefall-Gehirn nicht gefunden: Freefall installieren oder WINDIVE_PYTHON setzen")?;
+            let mut cmd = brain_command(&py, addr);
+            cmd.args(["--provider", spec, "--decider", decider]);
+            if let Some(f) = fallback {
+                // A busy planner (503/429) hands that turn to this one
+                // (src/freefall/providers/fallback.py).
+                cmd.env("FREEFALL_FALLBACK_PROVIDER", f);
+            }
+            // One JSONL log per task in %APPDATA%/Windive/runs (local only):
+            // without it, "stopped after 6 turns" could not be explained.
+            if let Some(runs) = settings::dir().map(|d| d.join("runs")) {
+                cmd.env("FREEFALL_LOG_SESSIONS", "1").env("FREEFALL_RUNS_DIR", runs);
+            }
+            // Six turns (Freefall's default outside Drive) end a web shop
+            // task half-way: product page, scroll, button, check.
+            cmd.env("FREEFALL_MAX_TURNS", "12");
+            for (k, v) in &keys {
+                cmd.env(k, v);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            let started = StartedBrain::start(cmd, addr, brain::START_WAIT)?;
+            *BRAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
+            Ok(label.to_string())
+        })();
+        let text = match status {
+            Ok(s) => format!("bereit · {s}"),
+            Err(e) => format!("Gehirn-Fehler: {e}"),
+        };
+        post_box(main_raw, WM_STATUS, text);
+    });
+}
+
+fn post_box(main: isize, msg: u32, text: String) {
+    let ptr = Box::into_raw(Box::new(text));
+    // SAFETY: the receiver takes the box back with Box::from_raw.
+    if unsafe { PostMessageW(Some(hwnd(main)), msg, WPARAM(0), LPARAM(ptr as isize)) }.is_err() {
+        // SAFETY: not delivered, so still ours.
+        drop(unsafe { Box::from_raw(ptr) });
+    }
+}
+
+fn refresh_label() {
+    if ENROLL.with(|e| e.try_borrow().is_ok_and(|e| e.is_some())) {
+        return; // the label asks for the next take
+    }
+    let s = state();
+    let target = match &s.target {
+        Some(t) => format!("Ziel: {t}"),
+        None => "Ziel: keins (ganzer Bildschirm, nur Probe/Zeigen)".into(),
+    };
+    let text = format!(
+        "{target}   ·   Modus: {}\r\nModell: {}   ·   {}",
+        mode_name(s.mode),
+        s.model,
+        if s.busy {
+            "läuft … (Esc zweimal = Stopp, oder einfach dazwischenreden)"
+        } else {
+            &s.brain
+        }
+    );
+    let text = if following() {
+        format!("{text}\r\n💬 Ich höre weiter zu – einfach sprechen („danke“ beendet)")
+    } else {
+        text
+    };
+    let label = hwnd(s.label);
+    drop(s);
+    let t = wide(&text);
+    // SAFETY: live control, NUL-terminated text.
+    unsafe {
+        let _ = SetWindowTextW(label, PCWSTR(t.as_ptr()));
+    }
+}
+
+fn append(text: &str) {
+    let out = hwnd(state().output);
+    let t = wide(&format!("{text}\r\n"));
+    // SAFETY: EM_SETSEL/EM_REPLACESEL on a live edit control with a
+    // NUL-terminated string.
+    unsafe {
+        let len = GetWindowTextLengthW(out) as usize;
+        SendMessageW(out, EM_SETSEL, Some(WPARAM(len)), Some(LPARAM(len as isize)));
+        SendMessageW(out, EM_REPLACESEL, Some(WPARAM(0)), Some(LPARAM(t.as_ptr() as isize)));
+    }
+}
+
+fn show_popup() {
+    {
+        let mut s = state();
+        if !s.busy {
+            s.target = s.last_app.clone();
+        }
+    }
+    refresh_label();
+    let (popup, input) = {
+        let s = state();
+        (hwnd(s.popup), hwnd(s.input))
+    };
+    // SAFETY: live windows of this thread.
+    unsafe {
+        // SW_SHOW leaves a minimized window minimized (a caption bar in the
+        // corner, after Win+D): restore it, so the shortcut always shows it.
+        let _ = ShowWindow(popup, if IsIconic(popup).as_bool() { SW_RESTORE } else { SW_SHOW });
+        let _ = SetForegroundWindow(popup);
+        let _ = SetFocus(Some(input));
+        SendMessageW(input, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+    }
+}
+
+fn hide_popup() {
+    // Not inside the call: ShowWindow sends messages to this thread's
+    // windows while it runs, and a handler that locks STATE would freeze.
+    let popup = hwnd(state().popup);
+    // SAFETY: live window.
+    unsafe {
+        let _ = ShowWindow(popup, SW_HIDE);
+    }
+}
+
+fn set_mode(m: Mode) {
+    state().mode = m;
+    settings::save_mode(m);
+    refresh_label();
+    // Read first, then call: a guard taken inside the call's arguments lives
+    // until the end of the statement, and update_tray locks STATE again
+    // (that froze Windive on the first mode change).
+    let main = hwnd(state().main);
+    update_tray(main);
+}
+
+fn short_mode(m: Mode) -> &'static str {
+    match m {
+        Mode::DryRun => "Probe",
+        Mode::Background => "Handeln",
+        Mode::Guide => "Zeigen",
+        Mode::Drive => "Steuern",
+    }
+}
+
+/// The drawn icon, made once (an HICON lives until the process ends).
+fn tray_icon() -> HICON {
+    static ICON: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    HICON(*ICON.get_or_init(|| look::icon().0 as isize) as *mut _)
+}
+
+fn popup_visible() -> bool {
+    // SAFETY: plain query on our own window.
+    unsafe { IsWindowVisible(hwnd(state().popup)) }.as_bool()
+}
+
+fn ear_capturing() -> bool {
+    EAR.with(|e| e.borrow().as_ref().is_some_and(|e| e.capturing()))
+}
+
+/// Wake word on: set it up the first time (in the background), then listen.
+fn enable_wake(main: HWND) {
+    if wake::ready() {
+        start_ear(main);
+        return;
+    }
+    let Some(py) = python() else {
+        append("Startwort: Freefall-Gehirn nicht gefunden.");
+        return;
+    };
+    append("Startwort wird einmalig eingerichtet (lädt etwa 115 MB, eine Minute) …");
+    let raw = main.0 as isize;
+    std::thread::spawn(move || {
+        let text = match wake::install(&py) {
+            Ok(()) => "installed".to_string(),
+            Err(e) => format!("installerror:{e}"),
+        };
+        post_box(raw, WM_WAKE_INFO, text);
+    });
+}
+
+fn start_ear(main: HWND) {
+    if EAR.with(|e| e.borrow().is_some()) {
+        return;
+    }
+    let Some(py) = python() else { return };
+    let raw = main.0 as isize;
+    let ear = wake::Ear::start(&py, move |event| match event {
+        wake::Event::Wake => {
+            // SAFETY: a plain post to Windive's main window.
+            unsafe {
+                let _ = PostMessageW(Some(hwnd(raw)), WM_WAKE, WPARAM(0), LPARAM(0));
+            }
+        }
+        wake::Event::Ready => post_box(raw, WM_WAKE_INFO, "ready".into()),
+        wake::Event::Error(e) => post_box(raw, WM_WAKE_INFO, format!("error:{e}")),
+    });
+    match ear {
+        Ok(ear) => {
+            EAR_WAITING.with(|w| w.set(false));
+            // SAFETY: stopping this thread's own timer.
+            unsafe {
+                let _ = KillTimer(Some(main), TIMER_EAR_RETRY);
+            }
+            EAR.with(|e| *e.borrow_mut() = Some(ear));
+            // SAFETY: a timer on this thread's window.
+            unsafe {
+                let _ = SetTimer(Some(main), TIMER_WAKE, 50, None);
+            }
+        }
+        Err(e) => {
+            // A Bluetooth headset is often not there yet (after start, while
+            // it connects or switches to its hands-free profile): retry
+            // quietly instead of giving up.
+            if !EAR_WAITING.with(|w| w.replace(true)) {
+                append(&format!("Startwort wartet aufs Mikrofon: {e}"));
+            }
+            // SAFETY: a timer on this thread's window.
+            unsafe {
+                let _ = SetTimer(Some(main), TIMER_EAR_RETRY, 5000, None);
+            }
+        }
+    }
+}
+
+fn stop_ear(main: HWND) {
+    // SAFETY: stopping this thread's own timers.
+    unsafe {
+        let _ = KillTimer(Some(main), TIMER_WAKE);
+        let _ = KillTimer(Some(main), TIMER_EAR_RETRY);
+    }
+    EAR_WAITING.with(|w| w.set(false));
+    // Dropping it closes the microphone and ends the listener, on a thread
+    // of its own: waveInReset can block for good on a device that is going
+    // away, and on the UI thread that froze Windive (17.12.2026).
+    if let Some(ear) = EAR.with(|e| e.borrow_mut().take()) {
+        std::thread::spawn(move || drop(ear));
+    }
+}
+
+fn on_wake_info(main: HWND, text: &str) {
+    match text {
+        "installed" => {
+            if settings::wake_on() {
+                start_ear(main);
+            }
+        }
+        "ready" => {
+            append(&format!(
+                "Startwort an: {} sagen, kurz warten, dann den Auftrag sprechen.",
+                wake::word_name()
+            ));
+            if wake::has_keyword() && settings::keyword_text().is_none() {
+                append(
+                    "Tipp: Lerne dein Codewort einmal neu ein (Menü am Symbol). Dann merke ich mir, wie es geschrieben wird, \
+                     und nehme es aus deinen Aufträgen heraus.",
+                );
+            }
+        }
+        _ => {
+            if let Some(learned) = text.strip_prefix("learned:") {
+                let (info, spoken) = learned.split_once('\t').unwrap_or((learned, ""));
+                settings::set_keyword_text(spoken);
+                // The listener reads the templates when it starts.
+                stop_ear(main);
+                start_ear(main);
+                companion::set_mood(Mood::Happy);
+                refresh_label();
+                let spread = info.split_whitespace().collect::<Vec<_>>();
+                if spread.contains(&"weak") {
+                    append(
+                        "⚠ Das Wort unterscheidet sich bei diesem Mikrofon kaum von normaler Sprache. \
+                         Es kann aus Versehen wecken oder schlecht erkannt werden. Besser: in ruhiger Umgebung neu einlernen, \
+                         deutlich sprechen, ein längeres oder ungewöhnlicheres Wort nehmen („Hallo Computer“).",
+                    );
+                }
+                append(&format!(
+                    "✅ Codewort gelernt (Schwelle {}, deine Aufnahmen {} auseinander, normaler Satz {}). \
+                     Sag es jetzt zum Ausprobieren. „Hey Jarvis“ geht weiterhin.",
+                    spread.first().unwrap_or(&"?"),
+                    spread.get(1).unwrap_or(&"?"),
+                    spread.get(2).unwrap_or(&"?")
+                ));
+                if !spoken.trim().is_empty() {
+                    append(&format!(
+                        "Ich schreibe es als „{}“ und nehme es aus deinen Aufträgen heraus, auch wenn du es mehrmals sagst.",
+                        spoken.trim()
+                    ));
+                }
+            } else if let Some(e) = text.strip_prefix("learnerror:") {
+                companion::set_mood(Mood::Sad);
+                refresh_label();
+                append(&format!("🎓 Einlernen ging nicht: {e}. Bitte noch einmal versuchen."));
+            } else if let Some(e) = text.strip_prefix("installerror:") {
+                settings::set_wake(false);
+                append(&format!("Startwort: {e}"));
+            } else if let Some(e) = text.strip_prefix("error:") {
+                append(&format!("Startwort-Erkennung: {e}"));
+            }
+        }
+    }
+}
+
+/// "Hey Jarvis": answer with a sound and the window, then record. While a
+/// task runs, what follows corrects that task (Skydive does this too: talk
+/// over it, it changes course).
+fn on_wake() {
+    if TALK.with(|t| t.borrow().is_some()) || ear_capturing() || ENROLL.with(|e| e.borrow().is_some()) {
+        return;
+    }
+    let busy = state().busy;
+    if !busy {
+        if let Some(app) = apps::foreground_app() {
+            state().last_app = Some(app);
+        }
+        // Not during a task: the window taking the front would pull the
+        // focus out of the app Windive is typing into.
+        show_popup();
+        keep_working_in_recent_app();
+    }
+    // SAFETY: plain system sound.
+    unsafe {
+        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_OK);
+    }
+    set_label_text(if busy {
+        "🎤 Ja? Was soll ich anders machen? („Stopp“ hält an, Pause = fertig)"
+    } else {
+        "🎤 Ja? Ich höre zu … (Pause = fertig)"
+    });
+    if !busy {
+        companion::set_mood(Mood::Listening);
+    }
+    crate::speak::stop();
+    EAR.with(|e| {
+        if let Some(e) = e.borrow_mut().as_mut() {
+            e.begin_capture();
+        }
+    });
+}
+
+/// Woken by voice, Windive keeps working in the app of its last task, if
+/// that ended less than 3 minutes ago and the app is still open. The user
+/// reads, talks, looks elsewhere: "Scrolle wieder hoch" scrolled the Claude
+/// app, where the test list was open, instead of Opera, where Windive had
+/// just scrolled down (17.12.2026). The shortcut keeps taking the app in
+/// front: pressing it there is a choice.
+fn keep_working_in_recent_app() {
+    let recent = {
+        let s = state();
+        s.worked_in
+            .clone()
+            .filter(|(app, at)| at.elapsed() < Duration::from_secs(180) && s.target.as_deref() != Some(app.as_str()))
+    };
+    if let Some((app, _)) = recent.filter(|(app, _)| apps::visible(app)) {
+        state().target = Some(app.clone());
+        refresh_label();
+        append(&format!(
+            "→ weiter in {app}, wo ich gerade gearbeitet habe (für ein anderes Programm: es nach vorn holen und Strg+Leertaste)"
+        ));
+    }
+}
+
+fn poll_ear() {
+    let busy = state().busy;
+    // (heard, was in conversation mode, still is)
+    let (heard, following, now) = EAR.with(|e| {
+        let mut e = e.borrow_mut();
+        let Some(e) = e.as_mut() else {
+            return (None, false, false);
+        };
+        let was = e.following();
+        if busy && was {
+            e.follow(FOLLOW); // a running task keeps the conversation open
+        }
+        (e.poll(), was, e.following())
+    });
+    if WAS_FOLLOWING.with(|w| w.replace(now)) != now {
+        if !now {
+            append(&format!(
+                "💬 Gespräch beendet – wieder mit {} wecken.",
+                wake::word_name()
+            ));
+        }
+        refresh_label();
+    }
+    let Some(pcm) = heard else { return };
+    if ENROLL.with(|e| e.borrow().is_some()) {
+        enroll_take(pcm);
+        return;
+    }
+    if pcm.is_empty() {
+        append("🎤 Nach dem Startwort kam nichts – wieder bereit.");
+        if !state().busy {
+            companion::set_mood(Mood::Idle);
+        }
+        refresh_label();
+        return;
+    }
+    append(&format!("🎤 {:.1} s gehört", audio::seconds(pcm.len())));
+    // After the first request, the next ones need no wake word (Skydive
+    // listens all along; here for FOLLOW after the last one).
+    if settings::conversation_on() {
+        EAR.with(|e| {
+            if let Some(e) = e.borrow_mut().as_mut() {
+                e.follow(FOLLOW);
+            }
+        });
+    }
+    submit_voice(pcm, following);
+}
+
+/// Takes of the own code word, then one ordinary sentence (the negative).
+const ENROLL_TAKES: usize = 5;
+
+/// "Eigenes Codewort einlernen": five takes of the word, one sentence.
+fn start_enroll(main: HWND) {
+    // Also while a task runs: the takes go to the learning, never to the
+    // task (17.12.2026: refused here, and the five "Hey Windy" then went to
+    // the model one by one, as tasks).
+    if EAR.with(|e| e.borrow().is_none()) {
+        if !settings::wake_on() {
+            settings::set_wake(true);
+            enable_wake(main);
+        }
+        append(
+            "Das Startwort wird gerade eingeschaltet. Sobald „Startwort an“ erscheint, den Menüpunkt bitte noch einmal wählen.",
+        );
+        return;
+    }
+    EAR.with(|e| {
+        if let Some(e) = e.borrow_mut().as_mut() {
+            e.end_follow();
+        }
+    });
+    crate::speak::stop();
+    ENROLL.with(|e| *e.borrow_mut() = Some(Vec::new()));
+    show_popup();
+    append(
+        "🎓 Codewort einlernen: Sag dein Codewort fünfmal, jedes Mal wenn ich darum bitte, so wie du es später sagst. \
+         Gut sind zwei bis drei Silben, die im Alltag selten vorkommen („Hey Windi“, „Hallo Computer“). \
+         Danach einmal einen ganz normalen Satz. Die Aufnahmen bleiben auf diesem PC und werden nach dem Lernen gelöscht.",
+    );
+    enroll_next(0);
+}
+
+/// Ask for the next take (`have` so far) and listen for it.
+fn enroll_next(have: usize) {
+    set_label_text(&if have < ENROLL_TAKES {
+        format!("🎓 Codewort {}/{ENROLL_TAKES}: jetzt dein Codewort sagen", have + 1)
+    } else {
+        "🎓 Zum Schluss: einen ganz normalen Satz sagen (z. B. was du heute vorhast)".to_string()
+    });
+    companion::set_mood(Mood::Listening);
+    EAR.with(|e| {
+        if let Some(e) = e.borrow_mut().as_mut() {
+            e.begin_capture();
+        }
+    });
+}
+
+/// One recording while learning the code word.
+fn enroll_take(pcm: Vec<u8>) {
+    if pcm.is_empty() {
+        append("🎓 Nichts gehört – bitte noch einmal.");
+        let have = ENROLL.with(|e| e.borrow().as_ref().map_or(0, Vec::len));
+        enroll_next(have);
+        return;
+    }
+    let have = ENROLL.with(|e| {
+        let mut e = e.borrow_mut();
+        let takes = e.as_mut().expect("enrolling");
+        takes.push(pcm);
+        takes.len()
+    });
+    if have <= ENROLL_TAKES {
+        append(&format!("🎓 {have}/{ENROLL_TAKES} ✓"));
+        enroll_next(have);
+        return;
+    }
+    let mut takes = ENROLL.with(|e| e.borrow_mut().take()).unwrap_or_default();
+    let other = takes.pop().unwrap_or_default();
+    let Some(py) = python() else {
+        append("🎓 Freefall-Gehirn nicht gefunden.");
+        return;
+    };
+    append("🎓 Lerne das Codewort … (ein paar Sekunden)");
+    companion::set_mood(Mood::Thinking);
+    let main = state().main;
+    std::thread::spawn(move || {
+        let text = match wake::learn(&py, &takes, &other) {
+            Ok(info) => {
+                // How speech recognition writes the word, to take it out of
+                // requests later (task::strip_wake).
+                let keys = keys();
+                let spoken = audio::stt_spec(|n| keys.iter().any(|(m, _)| *m == n))
+                    .and_then(|spec| {
+                        audio::transcribe(&py, brain_src().as_deref(), spec, TALK_LANGUAGE, &keys, &takes[0]).ok()
+                    })
+                    .unwrap_or_default();
+                format!("learned:{info}\t{spoken}")
+            }
+            Err(e) => format!("learnerror:{e}"),
+        };
+        post_box(main, WM_WAKE_INFO, text);
+    });
+}
+
+/// What was heard without "Hey Jarvis" and the own code word; the words
+/// themselves when nothing else was said (they are chatter then: "Ja?").
+fn without_wake_words(heard: String) -> String {
+    let rest = task::strip_wake(&task::without_wake(&heard), settings::keyword_text().as_deref());
+    if rest.trim().is_empty() { heard } else { rest }
+}
+
+/// Other apps quieter while Windive listens: after the wake word, in
+/// conversation mode, while push to talk is held, while learning the code
+/// word (duck.rs).
+fn update_duck() {
+    thread_local! {
+        static DUCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let listening = TALK.with(|t| t.borrow().is_some())
+        || EAR.with(|e| e.borrow().as_ref().is_some_and(|e| e.capturing() || e.following()))
+        || ENROLL.with(|e| e.borrow().is_some());
+    let want = listening && settings::duck_on();
+    if DUCKED.with(|d| d.replace(want)) != want {
+        crate::duck::set(want);
+    }
+}
+
+/// Whether conversation mode is listening right now (UI thread).
+fn following() -> bool {
+    EAR.with(|e| {
+        e.try_borrow()
+            .ok()
+            .is_some_and(|e| e.as_ref().is_some_and(|e| e.following()))
+    })
+}
+
+/// `windive --setup` (installer, Start menu): open the setup window, in the
+/// running Windive when there is one.
+fn setup_asked() -> bool {
+    std::env::args().any(|a| a == "--setup")
+}
+
+fn open_setup(main: HWND) {
+    setup::open(main, WM_KEYS_CHANGED, ui_font(), scale);
+}
+
+fn tray_menu(main: HWND) {
+    let mode = state().mode;
+    // SAFETY: a menu built, shown and destroyed on this thread.
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let item = |id: usize, text: &str, checked: bool| {
+            let t = wide(text);
+            let flags = if checked { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, flags, id, PCWSTR(t.as_ptr()));
+        };
+        let hotkey = state().hotkey;
+        item(ID_SHOW, &format!("Auftrag … ({hotkey})"), false);
+        let recent = if settings::memory_on() {
+            crate::memory::load().tasks
+        } else {
+            Vec::new()
+        };
+        if !recent.is_empty()
+            && let Ok(sub) = CreatePopupMenu()
+        {
+            for (i, t) in recent.iter().take(10).enumerate() {
+                let short: String = t.chars().take(60).collect();
+                let label = wide(&if short.len() < t.len() {
+                    format!("{short} …")
+                } else {
+                    short
+                });
+                let _ = AppendMenuW(sub, MF_STRING, ID_AGAIN + i, PCWSTR(label.as_ptr()));
+            }
+            let t = wide("Nochmal …");
+            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(t.as_ptr()));
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        item(ID_PROBE, mode_name(Mode::DryRun), mode == Mode::DryRun);
+        item(ID_ACT, mode_name(Mode::Background), mode == Mode::Background);
+        item(ID_GUIDE, mode_name(Mode::Guide), mode == Mode::Guide);
+        item(ID_DRIVE, mode_name(Mode::Drive), mode == Mode::Drive);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let model = wide(&format!("Modell: {}", state().model));
+        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(model.as_ptr()));
+        item(
+            ID_WAKE,
+            "Auf Startwort hören (Hey Jarvis, eigenes Codewort)",
+            settings::wake_on(),
+        );
+        item(
+            ID_KEYWORD,
+            if wake::has_keyword() {
+                "Eigenes Codewort neu einlernen …"
+            } else {
+                "Eigenes Codewort einlernen …"
+            },
+            false,
+        );
+        item(
+            ID_CONVERSATION,
+            "Gespräch: danach ohne „Hey Jarvis“ weiter zuhören",
+            settings::conversation_on(),
+        );
+        item(
+            ID_DUCK,
+            "Andere Programme leiser, solange ich zuhöre",
+            settings::duck_on(),
+        );
+        item(ID_COMPANION, "Begleiter „Windi“ zeigen", settings::companion_on());
+        item(ID_SPEAK, "Antworten vorlesen", settings::speak_on());
+        item(ID_MEMORY, "Letzte Aufträge und Vorlieben merken", settings::memory_on());
+        item(ID_FORGET, "Gedächtnis löschen", false);
+        item(ID_SETUP, "Einrichtung …", false);
+        item(ID_AUTOSTART, "Mit Windows starten", settings::autostart_enabled());
+        item(ID_QUIT, "Beenden", false);
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        // The menu closes when clicked elsewhere only if its owner is in front.
+        let _ = SetForegroundWindow(main);
+        let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, None, main, None);
+        let _ = DestroyMenu(menu);
+    }
+}
+
+fn submit() {
+    let input = hwnd(state().input);
+    // SAFETY: reading a live edit control into a sized buffer.
+    let text = unsafe {
+        let len = GetWindowTextLengthW(input) as usize;
+        let mut buf = vec![0u16; len + 1];
+        let n = GetWindowTextW(input, &mut buf) as usize;
+        String::from_utf16_lossy(&buf[..n])
+    };
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    if state().busy {
+        append("Es läuft noch ein Auftrag. Esc zweimal stoppt ihn.");
+        return;
+    }
+    // SAFETY: clearing a live edit control.
+    unsafe {
+        let _ = SetWindowTextW(input, w!(""));
+    }
+    start_text_task(text);
+}
+
+/// Run `text` as a task, as if it were typed (UI thread).
+fn start_text_task(text: String) {
+    let (busy, mode, target, main) = {
+        let s = state();
+        (s.busy, s.mode, s.target.clone(), s.main)
+    };
+    if busy {
+        append(&format!("„{text}“: es läuft noch ein Auftrag. Esc zweimal stoppt ihn."));
+        return;
+    }
+    append(&format!("\r\n> {text}"));
+    state().busy = true;
+    click_through(true);
+    refresh_label();
+    companion::set_mood(Mood::Thinking);
+    std::thread::spawn(move || {
+        let out = |s: String| post_box(main, WM_LINE, s);
+        run_task(&text, mode, target, &out);
+        // SAFETY: plain post to the main window.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(main)), WM_DONE, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// One task on a worker thread: open the app if asked, bind to the target,
+/// run the Freefall client, report each line.
+fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(String)) {
+    // Last task's drawings go when a new one starts.
+    crate::ink::clear();
+    crate::speak::stop();
+    // "Merk dir, dass ich Edge nutze": kept here, no model needed. Every
+    // task goes into the memory too, for follow-ups in the next one.
+    let remembered = if settings::memory_on() {
+        if crate::memory::only_remember(text) {
+            match crate::memory::stated_preference(text)
+                .as_deref()
+                .and_then(crate::memory::clean)
+            {
+                Some(p) => {
+                    crate::memory::record(text);
+                    out(format!("Gemerkt: {p}"));
+                }
+                None => out("Das merke ich mir nicht (leer, oder es sieht nach Passwort oder Schlüssel aus).".into()),
+            }
+            return;
+        }
+        Some(crate::memory::record(text))
+    } else {
+        None
+    };
+    if let Err(e) = win::init() {
+        out(format!("Fehler: {e}"));
+        return;
+    }
+    if let Some(name) = task::close_name(text) {
+        if mode == Mode::DryRun || mode == Mode::Guide {
+            out(format!("(Probe) Würde {name} schließen."));
+        } else if apps::close(&name) {
+            let mut s = state();
+            if s.target.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(&name)) {
+                s.target = None;
+            }
+            drop(s);
+            out(format!("{name} wird geschlossen."));
+        } else {
+            out(format!("„{name}“ ist nicht offen."));
+        }
+        return;
+    }
+    if task::asks_time(text) {
+        let now = clock();
+        if settings::speak_on() {
+            crate::speak::say(&now);
+        }
+        out(format!("» {now}"));
+        return;
+    }
+    // "Zeig mir, wo …" while set to Handeln: shown with arrows and boxes,
+    // not done and not only told.
+    let mode = if mode == Mode::Background && task::wants_showing(text) {
+        out("Ich zeige es dir auf dem Bildschirm …".into());
+        Mode::Guide
+    } else {
+        mode
+    };
+    // "Merk dir, dass ich Edge nutze": addresses open there.
+    if settings::memory_on()
+        && let Some(b) = crate::memory::preferred_browser()
+        && target.as_deref() != Some(b)
+        && (target.is_none() || target.as_deref().is_some_and(task::is_browser))
+        && task::url(&task::tidy(text)).is_some()
+    {
+        state().target = Some(b.to_string());
+        target = Some(b.to_string());
+    }
+    // A bare web address needs no model: open it in the browser.
+    if let Some(u) = task::url(&task::tidy(text)) {
+        open_url(&u, mode, target.as_deref(), out);
+        return;
+    }
+    // "gehe zu amazon.de und suche nach LG TV": the search on that site
+    // (went to the model, which typed the address into a field, 17.12.2026).
+    if let Some((u, q)) = task::go_and_search(&task::tidy(text)) {
+        state().site = task::host(&u);
+        out(format!("Suche „{q}“ …"));
+        open_url(
+            &task::search_url(task::host(&u).as_deref(), &q),
+            mode,
+            target.as_deref(),
+            out,
+        );
+        return;
+    }
+    let mut req = task::parse(text);
+    // "Öffne die Produktseite", "öffne Lazy Red Paprika" in a browser mean
+    // the page, not a program: no app of that name, so the whole sentence
+    // goes to the model in the browser (16.12.2026: "wurde weder als
+    // Programm noch im Startmenü gefunden").
+    if let Some(name) = req.open.clone()
+        && target.as_deref().is_some_and(task::is_browser)
+        && !apps::known(&name)
+    {
+        req.open = None;
+        req.rest = Some(task::tidy(text));
+    }
+    if let Some(name) = &req.open {
+        if mode == Mode::DryRun && !apps::visible(name) && !apps::restore(name) {
+            out(format!(
+                "(Probe) Würde „{name}“ öffnen. Für den Rest muss es offen sein."
+            ));
+            return;
+        }
+        out(format!("Öffne {name} …"));
+        match apps::open(name, Duration::from_secs(20)) {
+            Ok(stem) => {
+                out(format!("{stem} ist offen, Windive arbeitet jetzt darin."));
+                state().target = Some(stem.clone());
+                target = Some(stem);
+            }
+            Err(e) => {
+                out(e);
+                return;
+            }
+        }
+    }
+    let Some(rest) = req.rest else { return };
+    if let Some(u) = task::url(&rest) {
+        open_url(&u, mode, target.as_deref(), out);
+        return;
+    }
+    let site = state().site.clone();
+    if target.as_deref().is_some_and(task::is_browser)
+        && let Some(q) = task::search(&rest)
+        // "Suche dort nach X" on a site whose search Windive does not know:
+        // the model uses the page's own search box.
+        && !(task::search_here(&rest) && site.is_some() && !task::has_site_search(site.as_deref()))
+    {
+        out(format!("Suche „{q}“ …"));
+        open_url(&task::search_url(site.as_deref(), &q), mode, target.as_deref(), out);
+        return;
+    }
+    // In conversation mode no popup opens, and only the popup takes the app
+    // in front as the target: "Hallo, wie geht es dir?" heard freely found
+    // none (17.12.2026). The app in front before Windive, as the popup would.
+    if target.is_none()
+        && let Some(app) = state().last_app.clone().filter(|a| apps::visible(a))
+    {
+        state().target = Some(app.clone());
+        target = Some(app);
+    }
+    if target.is_none() && matches!(mode, Mode::Background | Mode::Drive) {
+        out(
+            "Kein Zielprogramm. Hol erst das Programm nach vorn und drück dann das Tastenkürzel,              oder sag „öffne Chrome und …“."
+                .into(),
+        );
+        return;
+    }
+    if let Some(t) = &target {
+        apps::restore(t);
+    }
+    // "Neuer Tab", "größer", "rückgängig": the brain cannot hold Ctrl or Alt
+    // in Handeln mode, so Windive presses the shortcut in the bound app.
+    if mode == Mode::Background
+        && let Some(keys) = task::instant_english(&rest).and_then(crate::shortcut::combo)
+    {
+        if let Some(t) = &target {
+            apps::focus(t);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        match crate::shortcut::press(keys) {
+            Ok(()) => out(format!("{rest} – erledigt.")),
+            Err(e) => out(e),
+        }
+        return;
+    }
+    let drive = mode == Mode::Drive;
+    if drive {
+        // Drive types into the app in front, and only while the bound app
+        // is in front: Windive's own window steps aside for the run.
+        post(WM_HIDE_POPUP);
+        std::thread::sleep(Duration::from_millis(250));
+        if let Some(t) = &target {
+            apps::focus(t);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let a = Args {
+        brain: BRAIN_URL.into(),
+        // "scroll runter", "nächster Tab": the brain's instant commands (no
+        // model, about a millisecond) know English and Spanish only.
+        text: Some(task::instant_english(&rest).map(str::to_string).unwrap_or(rest)),
+        mode,
+        private: target.clone(),
+        fake: false,
+        seconds: TASK_SECONDS,
+        drive_consent: drive,
+        memory: remembered,
+    };
+    // The question box takes the front; in Drive mode the target gets it
+    // back before the next key goes out.
+    let refocus = target.clone().filter(|_| drive);
+    let ask: freefall_client_core::session::Confirmer = Box::new(move |r| {
+        let yes = confirm(r);
+        if let Some(t) = &refocus {
+            apps::focus(t);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        yes
+    });
+    let speak = settings::speak_on();
+    match freefall_windows::run_real_with(&a, Some(ask), |line| {
+        if speak && let Some(said) = line.strip_prefix("say: ") {
+            crate::speak::say(said);
+        }
+        out(task::friendly(&line))
+    }) {
+        Ok(()) => {
+            companion::set_mood(Mood::Happy);
+            out("Fertig.".into())
+        }
+        Err(e) => {
+            companion::set_mood(Mood::Sad);
+            out(format!("Abbruch: {e}"))
+        }
+    }
+    if drive {
+        post(WM_SHOW_POPUP);
+    }
+}
+
+/// "Es ist 14:05 Uhr, Donnerstag, 17. Dezember 2026."
+fn clock() -> String {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: plain call, no arguments.
+    let t = unsafe { GetLocalTime() };
+    const DAYS: [&str; 7] = [
+        "Sonntag",
+        "Montag",
+        "Dienstag",
+        "Mittwoch",
+        "Donnerstag",
+        "Freitag",
+        "Samstag",
+    ];
+    const MONTHS: [&str; 12] = [
+        "Januar",
+        "Februar",
+        "März",
+        "April",
+        "Mai",
+        "Juni",
+        "Juli",
+        "August",
+        "September",
+        "Oktober",
+        "November",
+        "Dezember",
+    ];
+    format!(
+        "Es ist {}:{:02} Uhr, {}, {}. {} {}.",
+        t.wHour,
+        t.wMinute,
+        DAYS[usize::from(t.wDayOfWeek) % 7],
+        t.wDay,
+        MONTHS[usize::from(t.wMonth.clamp(1, 12)) - 1],
+        t.wYear
+    )
+}
+
+fn open_url(url: &str, mode: Mode, target: Option<&str>, out: &dyn Fn(String)) {
+    let browser = target.filter(|t| task::is_browser(t));
+    if mode == Mode::DryRun || mode == Mode::Guide {
+        out(format!("(Probe) Würde {url} im Browser öffnen."));
+        return;
+    }
+    // The tab in front when it is empty or on Windive's last site; else a
+    // new tab, as the browser does it.
+    let site = state().site.clone();
+    let reused = browser.is_some_and(|b| crate::nav::in_current_tab(b, url, site.as_deref()));
+    match if reused { Ok(()) } else { apps::open_url(url, browser) } {
+        Ok(()) => {
+            // A search page keeps the site it searched on.
+            if let Some(h) = task::host(url).filter(|h| !h.ends_with("google.com")) {
+                state().site = Some(h);
+            }
+            out(format!("{url} ist offen."))
+        }
+        Err(e) => out(e),
+    }
+}
+
+/// A message to the main window from a worker thread.
+fn post(msg: u32) {
+    let main = state().main;
+    // SAFETY: plain post to the main window.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd(main)), msg, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// The brain asks before sending, deleting, paying, typing where it cannot
+/// see the focused field and the like. A Yes/No box on top of everything;
+/// the worker thread waits for it, as the brain waits for the reply.
+fn confirm(r: &freefall_client_core::protocol::ConfirmRequest) -> bool {
+    let text = wide(&format!(
+        "Windive möchte jetzt:
+
+{}
+
+Erlauben?",
+        task::confirm_text(&r.summary)
+    ));
+    let popup = state().popup;
+    post_box(
+        state().main,
+        WM_LINE,
+        "❓ Rückfrage offen – Ja oder Nein im Fenster über diesem.".into(),
+    );
+    // A message box opens in the middle of the screen; on a 49-inch screen
+    // that is a metre from Chrome and Windive, and a task waited unseen for
+    // "In den Einkaufswagen" (16.12.2026). A CBT hook on this thread moves
+    // the box above Windive's window as it appears.
+    CONFIRM_NEAR.with(|c| c.set(popup));
+    // SAFETY: a thread-local hook, removed right after the box closes;
+    // NUL-terminated strings for the call.
+    let asked = std::time::Instant::now();
+    let before = companion::mood();
+    companion::set_mood(Mood::Asking);
+    let answer = unsafe {
+        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONQUESTION);
+        let hook = SetWindowsHookExW(
+            WH_CBT,
+            Some(place_confirm),
+            None,
+            windows::Win32::System::Threading::GetCurrentThreadId(),
+        );
+        let a = MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            w!("Windive fragt nach"),
+            MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND | MB_DEFBUTTON2,
+        );
+        if let Ok(h) = hook {
+            let _ = UnhookWindowsHookEx(h);
+        }
+        a
+    };
+    companion::set_mood(if before == Mood::Asking { Mood::Thinking } else { before });
+    // A yes after minutes acts on a screen the model saw minutes ago, and
+    // the brain has long given up on the connection ("Erlaubt", then "no
+    // frame" and a dropped connection, 16.12.2026).
+    if answer == IDYES && asked.elapsed() > CONFIRM_STALE {
+        post_box(
+            state().main,
+            WM_LINE,
+            "Die Rückfrage war zu alt, nichts getan. Bitte den Auftrag noch einmal geben.".into(),
+        );
+        return false;
+    }
+    answer == IDYES
+}
+
+/// A confirmation answered later than this is treated as "no".
+const CONFIRM_STALE: Duration = Duration::from_secs(90);
+
+thread_local! {
+    /// The window the next confirmation box is placed above (raw HWND).
+    static CONFIRM_NEAR: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+unsafe extern "system" fn place_confirm(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if code == HCBT_ACTIVATE as i32 {
+        let near = CONFIRM_NEAR.with(|c| c.replace(0));
+        if near != 0 {
+            let (bx, ar) = (HWND(wp.0 as *mut _), &mut RECT::default());
+            let mut box_rect = RECT::default();
+            // SAFETY: both windows are live; plain geometry calls.
+            unsafe {
+                let _ = GetWindowRect(hwnd(near), ar);
+                let _ = GetWindowRect(bx, &mut box_rect);
+                let (w, h) = (box_rect.right - box_rect.left, box_rect.bottom - box_rect.top);
+                // Above the popup, right-aligned with it; below it when the
+                // popup is hidden at the top edge.
+                let x = (ar.right - w).max(ar.left);
+                let y = if ar.top - h - 8 > 0 {
+                    ar.top - h - 8
+                } else {
+                    ar.bottom + 8
+                };
+                let _ = SetWindowPos(bx, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+    // SAFETY: passing the event on.
+    unsafe { CallNextHookEx(None, code, wp, lp) }
+}
+
+/// Shortcut down: record while it is held. A tap ends up as typing.
+fn start_talk(main: HWND, key: u16) {
+    if busy_in_drive() || audio::stt_spec(|n| keys().iter().any(|(m, _)| *m == n)).is_none() {
+        return;
+    }
+    match audio::Recorder::start() {
+        Ok(rec) => {
+            TALK.with(|t| *t.borrow_mut() = Some((rec, std::time::Instant::now(), key)));
+            // SAFETY: a timer on this thread's window.
+            unsafe {
+                let _ = SetTimer(Some(main), TIMER_TALK, 50, None);
+            }
+        }
+        Err(e) => append(&e),
+    }
+}
+
+/// While recording: collect audio; once the talk key is up, decide tap or
+/// talk.
+fn poll_talk(main: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RCONTROL};
+    let Some(key) = TALK.with(|t| t.borrow().as_ref().map(|(_, _, k)| *k)) else {
+        return;
+    };
+    let right_ctrl = key == VK_RCONTROL.0;
+    if right_ctrl && PTT_OTHER.load(std::sync::atomic::Ordering::Relaxed) {
+        // Ctrl+something with the right hand: not meant for Windive.
+        // SAFETY: stopping this thread's own timer.
+        unsafe {
+            let _ = KillTimer(Some(main), TIMER_TALK);
+        }
+        TALK.with(|t| t.borrow_mut().take());
+        companion::set_mood(Mood::Idle);
+        refresh_label();
+        return;
+    }
+    // SAFETY: GetAsyncKeyState only reads key state.
+    let held = unsafe { GetAsyncKeyState(key as i32) } < 0;
+    // (held long enough, sound arrived yet)
+    let status = TALK.with(|t| {
+        let mut t = t.borrow_mut();
+        let (rec, since, _) = t.as_mut()?;
+        rec.poll();
+        (since.elapsed() >= TALK_MIN && held).then_some(rec.sound_at.is_some())
+    });
+    if status.is_some() {
+        companion::set_mood(Mood::Listening);
+        crate::speak::stop();
+    }
+    if status.is_some() && right_ctrl && !popup_visible() {
+        // Right Ctrl shows the window only once it is clearly talk, not a
+        // tap or the start of a shortcut.
+        show_popup();
+    }
+    match status {
+        Some(true) => {
+            set_label_text("🎤 Ich höre zu … jetzt sprechen (halten, loslassen zum Senden)");
+            return;
+        }
+        Some(false) => {
+            set_label_text("⏳ Mikrofon startet … gleich sprechen (weiter halten)");
+            return;
+        }
+        None => {}
+    }
+    if held {
+        return;
+    }
+    // SAFETY: stopping this thread's own timer.
+    unsafe {
+        let _ = KillTimer(Some(main), TIMER_TALK);
+    }
+    let Some((rec, since, _)) = TALK.with(|t| t.borrow_mut().take()) else {
+        return;
+    };
+    let spoken = since.elapsed();
+    let mut rec = rec;
+    rec.poll();
+    let sound_at = rec.sound_at;
+    let pcm = rec.finish();
+    if spoken < TALK_MIN {
+        companion::set_mood(Mood::Idle);
+        refresh_label(); // a tap: type instead (Ctrl+Space), or nothing (right Ctrl)
+        return;
+    }
+    // Length and loudness, so a muted or wrong microphone shows as 0 %.
+    append(&format!(
+        "🎤 {:.1} s aufgenommen, Pegel {} %, {}",
+        audio::seconds(pcm.len()),
+        audio::peak_percent(&pcm),
+        match sound_at {
+            Some(b) => format!("Ton ab {:.1} s", audio::seconds(b)),
+            None => "kein Ton vom Mikrofon".into(),
+        }
+    ));
+    // Near silence (a held key with nothing said) costs a transcription
+    // call and comes back as "nothing understood" anyway.
+    if audio::peak_percent(&pcm) < 2 {
+        append("Zu leise, nichts gesendet. Halten, auf „Ich höre zu“ warten, dann sprechen.");
+        companion::set_mood(Mood::Idle);
+        refresh_label();
+        return;
+    }
+    submit_voice(pcm, false);
+}
+
+/// While a task runs, the task window lets clicks through and is a little
+/// see-through: it stays on top to show progress, but the client refuses a
+/// click whose point is covered by another window (WindowFromPoint), and
+/// the model, seeing only the target app, cannot know Windive is there.
+/// Layered + transparent windows are skipped by hit-testing.
+fn click_through(on: bool) {
+    let popup = hwnd(state().popup);
+    // SAFETY: style bits on our own live window.
+    unsafe {
+        let ex = GetWindowLongPtrW(popup, GWL_EXSTYLE);
+        let bits = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+        if on {
+            SetWindowLongPtrW(popup, GWL_EXSTYLE, ex | bits);
+            let _ = SetLayeredWindowAttributes(popup, COLORREF(0), 215, LWA_ALPHA);
+        } else {
+            SetWindowLongPtrW(popup, GWL_EXSTYLE, ex & !bits);
+        }
+    }
+}
+
+fn set_label_text(text: &str) {
+    let label = hwnd(state().label);
+    let t = wide(text);
+    // SAFETY: live control, NUL-terminated text.
+    unsafe {
+        let _ = SetWindowTextW(label, PCWSTR(t.as_ptr()));
+    }
+}
+
+/// A recording: transcribe it with Freefall's speech code, then run the
+/// words as if they were typed (so "öffne Chrome und …" works spoken too).
+/// `heard_freely`: it came in conversation mode, without the wake word or a
+/// key: noise is then dropped without a word, and "danke" ends the mode.
+fn submit_voice(pcm: Vec<u8>, heard_freely: bool) {
+    let (busy, mode, target, main) = {
+        let s = state();
+        (s.busy, s.mode, s.target.clone(), s.main)
+    };
+    if busy {
+        steer_voice(pcm, main, heard_freely);
+        return;
+    }
+    state().busy = true;
+    click_through(true);
+    refresh_label();
+    append("verstehe …");
+    companion::set_mood(Mood::Thinking);
+    std::thread::spawn(move || {
+        let out = |s: String| post_box(main, WM_LINE, s);
+        let keys = keys();
+        let spec = audio::stt_spec(|n| keys.iter().any(|(m, _)| *m == n));
+        let heard = match (python(), spec) {
+            (Some(py), Some(spec)) => audio::transcribe(&py, brain_src().as_deref(), spec, TALK_LANGUAGE, &keys, &pcm),
+            _ => Err("Für Sprache fehlt ein DeepSeek- oder OpenAI-Schlüssel.".into()),
+        };
+        let heard = heard.map(without_wake_words);
+        match heard {
+            Ok(text) if !task::plausible_speech(&text) => {
+                if !heard_freely {
+                    out(
+                        "Nichts verstanden (nur Rauschen?). Erst „Ich höre zu“ abwarten, dann deutlich sprechen."
+                            .into(),
+                    )
+                }
+            }
+            Ok(text) if task::is_chatter(&text) => chatter(&text, &out),
+            Ok(text) if task::ends_conversation(&text) => {
+                out(format!("> {text}"));
+                post(WM_FOLLOW_END);
+                if settings::speak_on() {
+                    crate::speak::say("Gern.");
+                }
+            }
+            Ok(text) => {
+                out(format!("> {text}"));
+                run_task(&text, mode, target, &out);
+            }
+            Err(e) => out(e),
+        }
+        // SAFETY: plain post to the main window.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(main)), WM_DONE, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// A task runs and Drive mode is on: Windive holds the real keyboard, so a
+/// held talk key would count as the user taking over. The wake word still
+/// works there.
+fn busy_in_drive() -> bool {
+    let s = state();
+    s.busy && s.mode == Mode::Drive
+}
+
+/// Said during a task: transcribe it and hand it to that task, as a
+/// correction, or as a stop for "Stopp".
+fn steer_voice(pcm: Vec<u8>, main: isize, heard_freely: bool) {
+    refresh_label();
+    append("verstehe die Korrektur …");
+    std::thread::spawn(move || {
+        let out = |s: String| post_box(main, WM_LINE, s);
+        let keys = keys();
+        let spec = audio::stt_spec(|n| keys.iter().any(|(m, _)| *m == n));
+        let heard = match (python(), spec) {
+            (Some(py), Some(spec)) => audio::transcribe(&py, brain_src().as_deref(), spec, TALK_LANGUAGE, &keys, &pcm),
+            _ => Err("Für Sprache fehlt ein DeepSeek- oder OpenAI-Schlüssel.".into()),
+        };
+        let heard = heard.map(without_wake_words);
+        match heard {
+            Ok(text) if !task::plausible_speech(&text) => {
+                if !heard_freely {
+                    out("Korrektur nicht verstanden (nur Rauschen?).".into())
+                }
+            }
+            Ok(text) if task::is_chatter(&text) => chatter(&text, &out),
+            // The task ended while the words were transcribed: they are the
+            // next request then.
+            Ok(text) if !state().busy => {
+                if !task::is_stop(&text) {
+                    post_box(main, WM_RUN_TEXT, text);
+                }
+            }
+            Ok(text) if task::is_stop(&text) => {
+                freefall_client_core::runner::steer(freefall_client_core::runner::Steer::Stop);
+                crate::speak::stop();
+                out("✋ Stopp – Auftrag wird angehalten.".into());
+            }
+            Ok(text) => {
+                freefall_client_core::runner::steer(freefall_client_core::runner::Steer::Say(text.clone()));
+                out(format!("↪ Korrektur: {text}"));
+            }
+            Err(e) => out(e),
+        }
+    });
+}
+
+/// Heard but no request ("Hey Windy", "okay"): answered here, the model
+/// never sees it, and the conversation goes on.
+fn chatter(text: &str, out: &dyn Fn(String)) {
+    out(format!("> {text}"));
+    out("» Ja? (sag einfach, was ich tun soll)".into());
+    if settings::speak_on() {
+        crate::speak::say("Ja?");
+    }
+}
+
+/// Drive mode moves the real pointer and presses real keys. Asked each time
+/// it is picked; it is never remembered across starts (settings.rs).
+fn drive_consent() -> bool {
+    let text = wide(
+        "Im Modus „Steuern“ benutzt Windive deine echte Maus und Tastatur, wie ein Mensch.          Damit gehen auch Tastenkürzel wie Strg+L.
+
+         • Während ein Auftrag läuft: Maus und Tastatur nicht anfassen.
+         • Bewegst du die Maus oder tippst, hört Windive sofort auf.
+         • Esc zweimal schnell stoppt alles.
+         • Senden, Löschen, Bezahlen fragt Windive weiterhin vorher.
+
+         Diese Steuerung ist in Freefall für Windows neu und noch kaum erprobt.
+
+         Steuern einschalten?",
+    );
+    // SAFETY: NUL-terminated strings for the call.
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            w!("Windive: Maus und Tastatur übernehmen?"),
+            MB_YESNO | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND | MB_DEFBUTTON2,
+        )
+    };
+    answer == IDYES
+}
+
+unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_TRAY => {
+            match (lp.0 as u32) & 0xFFFF {
+                WM_LBUTTONUP => show_popup(),
+                WM_RBUTTONUP => tray_menu(h),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            if state().busy {
+                // Held during a task: a spoken correction, without the window
+                // taking the front from the app Windive works in.
+                start_talk(h, VK_SPACE.0);
+                return LRESULT(0);
+            }
+            // Remember the app in front right now, before the popup takes it.
+            if let Some(app) = apps::foreground_app() {
+                state().last_app = Some(app);
+            }
+            show_popup();
+            start_talk(h, VK_SPACE.0);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_TALK => {
+            poll_talk(h);
+            update_duck();
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_FOREGROUND => {
+            if let Some(app) = apps::foreground_app() {
+                state().last_app = Some(app);
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            match wp.0 & 0xFFFF {
+                id @ ID_AGAIN..=209 => {
+                    // The task as it was asked, in the task window, sent.
+                    if let Some(t) = crate::memory::load().tasks.get(id - ID_AGAIN) {
+                        show_popup();
+                        let w = wide(t);
+                        // SAFETY: setting a live edit control's text.
+                        unsafe {
+                            let _ = SetWindowTextW(hwnd(state().input), PCWSTR(w.as_ptr()));
+                        }
+                        submit();
+                    }
+                }
+                ID_SHOW => show_popup(),
+                ID_PROBE => set_mode(Mode::DryRun),
+                ID_ACT => set_mode(Mode::Background),
+                ID_GUIDE => set_mode(Mode::Guide),
+                ID_DRIVE => {
+                    if drive_consent() {
+                        set_mode(Mode::Drive);
+                    }
+                }
+                ID_SETUP => open_setup(h),
+                ID_KEYWORD => start_enroll(h),
+                ID_DUCK => {
+                    settings::set_duck(!settings::duck_on());
+                    update_duck();
+                }
+                ID_CONVERSATION => {
+                    let on = !settings::conversation_on();
+                    settings::set_conversation(on);
+                    if !on {
+                        EAR.with(|e| {
+                            if let Some(e) = e.borrow_mut().as_mut() {
+                                e.end_follow();
+                            }
+                        });
+                    }
+                    refresh_label();
+                }
+                ID_SPEAK => {
+                    let on = !settings::speak_on();
+                    settings::set_speak(on);
+                    if on {
+                        crate::speak::say("Ich lese die Antworten jetzt vor.");
+                    } else {
+                        crate::speak::stop();
+                    }
+                }
+                ID_MEMORY => {
+                    let on = !settings::memory_on();
+                    settings::set_memory(on);
+                    append(if on {
+                        "Windive merkt sich die letzten Aufträge und was du mit „merk dir …“ sagst."
+                    } else {
+                        "Windive merkt sich nichts mehr (Gespeichertes bleibt, bis du es löschst)."
+                    });
+                }
+                ID_FORGET => {
+                    crate::memory::clear();
+                    append("Gedächtnis gelöscht.");
+                }
+                ID_COMPANION => {
+                    let on = !settings::companion_on();
+                    settings::set_companion(on);
+                    companion::set_on(on);
+                }
+                ID_WAKE => {
+                    if settings::wake_on() {
+                        settings::set_wake(false);
+                        stop_ear(h);
+                        append("Startwort aus. Sprechen geht weiter mit rechter Strg-Taste halten.");
+                    } else {
+                        settings::set_wake(true);
+                        enable_wake(h);
+                    }
+                }
+                ID_AUTOSTART => {
+                    if let Err(e) = settings::set_autostart(!settings::autostart_enabled()) {
+                        append(&format!("Autostart: {e}"));
+                    }
+                }
+                // SAFETY: ends this thread's message loop.
+                ID_QUIT => unsafe { PostQuitMessage(0) },
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_PTT => {
+            if !busy_in_drive() && TALK.with(|t| t.borrow().is_none()) && !ear_capturing() {
+                if !state().busy
+                    && let Some(app) = apps::foreground_app()
+                {
+                    state().last_app = Some(app);
+                }
+                start_talk(h, windows::Win32::UI::Input::KeyboardAndMouse::VK_RCONTROL.0);
+            }
+            LRESULT(0)
+        }
+        WM_WAKE => {
+            on_wake();
+            LRESULT(0)
+        }
+        WM_FOLLOW_END => {
+            EAR.with(|e| {
+                if let Some(e) = e.borrow_mut().as_mut() {
+                    e.end_follow();
+                }
+            });
+            LRESULT(0)
+        }
+        WM_WAKE_INFO => {
+            // SAFETY: posted by post_box with a leaked Box<String>.
+            let text = *unsafe { Box::from_raw(lp.0 as *mut String) };
+            on_wake_info(h, &text);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_EAR_RETRY => {
+            if settings::wake_on() {
+                start_ear(h);
+            } else {
+                stop_ear(h);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TIMER_WAKE => {
+            // Not while a capture runs or the code word is learned: a
+            // restart would drop the words.
+            let stalled = EAR.with(|e| e.borrow().as_ref().is_some_and(|e| e.stalled() && !e.capturing()))
+                && ENROLL.with(|e| e.borrow().is_none());
+            // At most every 10 s, and said once until a restart helps.
+            let due = EAR_RESTART.with(|r| r.get().is_none_or(|t| t.elapsed() > Duration::from_secs(10)));
+            if stalled && due {
+                let first = EAR_RESTART.with(|r| r.replace(Some(Instant::now()))).is_none();
+                stop_ear(h);
+                if first {
+                    append(
+                        "🎤 Das Mikrofon ist weg (Akku leer?). Windive nimmt jetzt das Standard-Mikrofon von Windows.",
+                    );
+                }
+                start_ear(h);
+                return LRESULT(0);
+            }
+            if !stalled && EAR_RESTART.with(|r| r.get().is_some_and(|t| t.elapsed() > Duration::from_secs(20))) {
+                EAR_RESTART.with(|r| r.set(None));
+            }
+            poll_ear();
+            update_duck();
+            LRESULT(0)
+        }
+        WM_KEYS_CHANGED => {
+            show_popup();
+            append("Schlüssel gespeichert (Windows-Tresor). Windive startet das Gehirn damit neu …");
+            restart_brain(h);
+            LRESULT(0)
+        }
+        WM_SHOW_POPUP => {
+            show_popup();
+            LRESULT(0)
+        }
+        WM_HIDE_POPUP => {
+            hide_popup();
+            LRESULT(0)
+        }
+        WM_SUBMIT => {
+            submit();
+            LRESULT(0)
+        }
+        WM_RUN_TEXT => {
+            // SAFETY: posted by post_box with a leaked Box<String>.
+            let text = *unsafe { Box::from_raw(lp.0 as *mut String) };
+            start_text_task(text);
+            LRESULT(0)
+        }
+        WM_LINE | WM_STATUS => {
+            // SAFETY: posted by post_box with a leaked Box<String>.
+            let text = *unsafe { Box::from_raw(lp.0 as *mut String) };
+            if msg == WM_LINE {
+                append(&text);
+            } else {
+                state().brain = text;
+                refresh_label();
+                update_tray(h);
+            }
+            LRESULT(0)
+        }
+        WM_DONE => {
+            crate::ink::run_ended();
+            // Ended without a verdict (an app opened, nothing understood):
+            // Windi rests; Happy and Sad end by themselves.
+            if matches!(
+                companion::mood(),
+                Mood::Thinking | Mood::Acting | Mood::Asking | Mood::Listening
+            ) {
+                companion::set_mood(Mood::Idle);
+            }
+            {
+                let mut s = state();
+                s.busy = false;
+                s.worked_in = s.target.clone().map(|t| (t, Instant::now()));
+            }
+            click_through(false);
+            // The conversation goes on from the end of the task, not from
+            // when it was asked for.
+            EAR.with(|e| {
+                if let Some(e) = e.borrow_mut().as_mut()
+                    && e.following()
+                {
+                    e.follow(FOLLOW);
+                }
+            });
+            refresh_label();
+            if state().restart_pending {
+                restart_brain(h);
+            }
+            LRESULT(0)
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
+    }
+}
+
+unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_CLOSE => {
+            hide_popup();
+            LRESULT(0)
+        }
+        // Minimizing (Win+D included) hides it instead: a minimized popup
+        // was a tiny bar nobody saw, and Windive seemed not to react.
+        WM_SYSCOMMAND if (wp.0 & 0xFFF0) as u32 == SC_MINIMIZE => {
+            hide_popup();
+            LRESULT(0)
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(h, msg, wp, lp) },
+    }
+}
+
+/// Enter sends the task, Esc hides the window.
+unsafe extern "system" fn input_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if msg == WM_KEYDOWN && wp.0 as u16 == VK_RETURN.0 {
+        let main = state().main;
+        // SAFETY: plain post to the main window.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(main)), WM_SUBMIT, WPARAM(0), LPARAM(0));
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_KEYDOWN && wp.0 as u16 == VK_ESCAPE.0 {
+        hide_popup();
+        return LRESULT(0);
+    }
+    // Swallow the ding of Enter and Esc in a single-line edit.
+    if msg == WM_CHAR && (wp.0 == 13 || wp.0 == 27) {
+        return LRESULT(0);
+    }
+    // SAFETY: default subclass handling.
+    unsafe { DefSubclassProc(h, msg, wp, lp) }
+}

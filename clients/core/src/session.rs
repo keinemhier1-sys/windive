@@ -16,9 +16,20 @@ use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+/// Typed texts at least this long go out once per task.
+const MIN_ONCE_CHARS: usize = 20;
+
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
 use crate::transport::{Incoming, Transport};
+
+/// Background mode may bring the bound app to the front to focus a field
+/// ("press #N" on a text field). Off in Freefall, which never takes the
+/// foreground in Background mode (#747); Windive turns it on, as it does
+/// for shortcuts (freefall_windows::win::input::SHORTCUTS_TO_FRONT). The
+/// Windows backend already allowed it (bf5342a), but this check came first
+/// and refused every "press #42" on Outlook's subject (17.12.2026).
+pub static FOCUS_TO_FRONT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -48,6 +59,10 @@ impl ClientConfig {
 
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+
+/// Asks the user about one confirmation request (an app's dialog); true
+/// approves. Without one, `ClientConfig::confirm` decides for every request.
+pub type Confirmer = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -108,6 +123,7 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    confirmer: Option<Confirmer>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -115,6 +131,8 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// Longer texts typed in this session: the same one again is refused.
+    typed: Vec<String>,
 }
 
 impl<T: Transport> Client<T> {
@@ -139,11 +157,13 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirmer: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
+            typed: Vec::new(),
         }
     }
 
@@ -212,8 +232,32 @@ impl<T: Transport> Client<T> {
         Err("no session.created from the brain".into())
     }
 
+    /// The user's memory for the planner (memory.set); the brain refuses
+    /// more than 2000 characters, so it is cut to that.
+    pub fn set_memory(&mut self, text: &str) -> Result<(), String> {
+        let text: String = text.chars().take(2000).collect();
+        self.send(ev::MEMORY_SET, &json!({ "text": text }))
+    }
+
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// The user's words for the running task (input.text.steer): a
+    /// correction, never a new task. The brain takes 500 characters at most.
+    pub fn steer(&mut self, text: &str) -> Result<(), String> {
+        let text: String = text.trim().chars().take(500).collect();
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.send(ev::INPUT_TEXT_STEER, &json!({ "text": text }))
+    }
+
+    /// A spoken "stopp": the same as Esc twice, from the app instead of the
+    /// keyboard monitor.
+    pub fn stop_by_user(&mut self) -> Result<(), String> {
+        self.stopped = true;
+        self.nack_all(NackScope::Escape)
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -354,7 +398,11 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = !self.stopped
+                    && match self.confirmer.as_mut() {
+                        Some(ask) => ask(r),
+                        None => self.cfg.confirm == ConfirmPolicy::Approve,
+                    };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -452,9 +500,53 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Show(show) = &line {
+            // Drawing is not acting: allowed in every mode, Guide's way to point.
+            let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
+            let mapping = self
+                .frames
+                .iter()
+                .find(|(s, _)| *s == seq)
+                .map(|(_, m)| *m)
+                .ok_or("no_frame_mapping")?;
+            crate::show::emit(crate::show::map(show, &mapping)?);
+            return Ok(json!({ "via": "overlay" }));
+        }
+        // `point #N`: the brain snaps a guide point onto the element under
+        // it, so most real points arrive this way (Windive drew none of
+        // them, 17.12.2026). The element's frame from the table it came
+        // with, a point at its centre and a box around it.
+        if let Some(rest) = c.line.trim().strip_prefix("point #") {
+            return self.point_element(c, rest);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
+        // A mail body went in twice: the model did not see its text in the
+        // next screenshot and typed it again (Outlook, 17.12.2026). A text
+        // of a sentence or more goes out once per task.
+        let typed = match &line {
+            Line::Type { text } | Line::TypeElement { text, .. } if text.chars().count() >= MIN_ONCE_CHARS => {
+                Some(text.trim().to_string())
+            }
+            _ => None,
+        };
+        if let Some(t) = &typed
+            && self.typed.contains(t)
+        {
+            return Err("already_typed: this exact text was already typed in this task".into());
+        }
+        let result = self.run_input(c, &line);
+        if result.is_ok()
+            && let Some(t) = typed
+        {
+            self.typed.push(t);
+        }
+        result
+    }
+
+    fn run_input(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+        let line = line.clone();
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
         if line.is_element() {
@@ -532,6 +624,12 @@ impl<T: Transport> Client<T> {
         }
     }
 
+    /// Who answers confirmation requests (an app's dialog) instead of
+    /// `ClientConfig::confirm`. Never asked after Esc twice.
+    pub fn set_confirmer(&mut self, confirmer: Confirmer) {
+        self.confirmer = Some(confirmer);
+    }
+
     /// The OS user-input monitor, polled between brain messages and before
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
@@ -559,7 +657,7 @@ impl<T: Transport> Client<T> {
     /// `open "name"`: no input events. A session with a target app opens only
     /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
     /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    fn open(&mut self, name: &str) -> Result<Value, String> {
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
             && app(name) != app(target)
@@ -569,7 +667,49 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let target = self.binding();
+        let via = self.b.input.open(name, target)?;
+        Ok(json!({ "via": via }))
+    }
+
+    fn point_element(&mut self, c: &WireCommand, rest: &str) -> Result<Value, String> {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let n: u32 = digits.parse().map_err(|_| "bad_command: point # needs a number")?;
+        let label = lines::label(&rest[digits.len()..]).map_err(|e| format!("bad_command: {e}"))?;
+        let el = match &c.element {
+            Some(r) => self.tables.iter().find(|(t, _)| *t == r.table),
+            None => self.tables.back(),
+        }
+        .and_then(|(_, els)| els.iter().find(|e| e.n == Some(n)))
+        .cloned()
+        .ok_or("stale_target")?;
+        let mapping = c
+            .frame_seq
+            .or(c.seq)
+            .and_then(|seq| self.frames.iter().find(|(s, _)| *s == seq))
+            .or(self.frames.back())
+            .map(|(_, m)| *m)
+            .ok_or("no_frame_mapping")?;
+        let (x, y, w, h) = (el.x, el.y, el.w, el.h);
+        crate::show::emit(crate::show::map(
+            &lines::Show::Rect {
+                x,
+                y,
+                w,
+                h,
+                label: String::new(),
+            },
+            &mapping,
+        )?);
+        crate::show::emit(crate::show::map(
+            &lines::Show::Point {
+                x: x + w / 2,
+                y: y + h / 2,
+                label,
+            },
+            &mapping,
+        )?);
+        Ok(json!({ "via": "overlay" }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -621,6 +761,7 @@ impl<T: Transport> Client<T> {
         // recoverably so the planner can use coordinates or ask for Drive.
         // Dry-run above already planned it without posting anything.
         if self.cfg.mode == Mode::Background
+            && !FOCUS_TO_FRONT.load(std::sync::atomic::Ordering::Relaxed)
             && (matches!(action, AxAction::Focus)
                 || (matches!(action, AxAction::Press)
                     && matches!(current.role.as_str(), "field" | "combobox" | "document")))
@@ -639,7 +780,26 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
-        let via = self.b.ax.act(target, &current, &action)?;
+        let via = match self.b.ax.act(target, &current, &action) {
+            // Outlook's mail body is a document without a value to set:
+            // "type #44" failed with element_no_text again and again, and the
+            // planner clicked around the page (17.12.2026). Where the app
+            // may come forward (Windive), focus the element and type the
+            // text as keys, as a person would.
+            Err(e)
+                if e.starts_with("element_no_text")
+                    && FOCUS_TO_FRONT.load(std::sync::atomic::Ordering::Relaxed)
+                    && matches!(current.role.as_str(), "field" | "document" | "combobox") =>
+            {
+                let AxAction::Insert(text) = &action else { return Err(e) };
+                self.b.ax.act(target, &current, &AxAction::Focus)?;
+                let mapping = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+                let events = plan::plan(&Line::Type { text: text.clone() }, &mapping)?;
+                self.b.input.post(&events, self.cfg.mode, Some(target))?;
+                "ax-focus+keys"
+            }
+            r => r?,
+        };
         Ok(json!({ "via": via, "element": read_back }))
     }
 
@@ -662,6 +822,12 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.nack_all(scope)?;
+        Ok(d)
+    }
+
+    /// Let go of everything held, fail what is queued, and tell the brain.
+    fn nack_all(&mut self, scope: NackScope) -> Result<(), String> {
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
@@ -679,8 +845,7 @@ impl<T: Transport> Client<T> {
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the

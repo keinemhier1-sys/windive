@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import inspect
 from typing import Any
 
@@ -56,6 +57,16 @@ def instantiate(module: Any, suffix: str, rest: str, config: Config, **extra: An
 
 def get_provider(spec: str, config: Config | None = None) -> Provider:
     config = config or Config()
+    fallback = os.environ.get("FREEFALL_FALLBACK_PROVIDER", "").strip()
+    if fallback and fallback != spec and spec == config.provider:
+        # The planner only (not the grounder or the decider): see fallback.py.
+        from .fallback import FallbackProvider
+
+        return FallbackProvider(_get_provider(spec, config), lambda: _get_provider(fallback, config))
+    return _get_provider(spec, config)
+
+
+def _get_provider(spec: str, config: Config) -> Provider:
     vendor, model = split_spec(spec)
     mod_name = VENDORS.get(vendor)
     if mod_name is None:

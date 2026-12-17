@@ -81,6 +81,13 @@ pub trait Input {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
     }
+    /// `open "name"` outside dry-run, after the session checked that `name`
+    /// is the bound app (Private mode). Bring that app's windows back on
+    /// screen: a minimized window is never captured. Returns `observed.via`.
+    /// A client without a launcher says so.
+    fn open(&mut self, _name: &str, _target: Option<TargetBinding>) -> Result<&'static str, String> {
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

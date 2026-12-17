@@ -10,14 +10,41 @@
 //! captured or touched. Without `--fake` the OS backends are used once they
 //! exist. A headless client denies every confirmation.
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::backend::Backends;
 use crate::fakes;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{Client, ClientConfig, UserMonitor};
+use crate::session::{Client, ClientConfig, Confirmer, UserMonitor};
 use crate::transport::{Transport, WsTransport};
+
+/// Frames sent right after an action, this far apart, before the usual one
+/// a second again.
+const QUICK_FRAMES: u8 = 3;
+const QUICK_FRAME: Duration = Duration::from_millis(150);
+
+/// What the app hands the running task from another thread: the user's
+/// words while it works (Windive: "Hey Jarvis, nein, die andere Mail").
+#[derive(Debug, Clone, PartialEq)]
+pub enum Steer {
+    /// A correction or addition for the running task.
+    Say(String),
+    /// Stop it, as Esc twice does.
+    Stop,
+}
+
+static STEER: Mutex<Vec<Steer>> = Mutex::new(Vec::new());
+
+/// Hand words to the running task; it picks them up within about 100 ms.
+pub fn steer(s: Steer) {
+    STEER.lock().unwrap_or_else(|e| e.into_inner()).push(s);
+}
+
+fn take_steer() -> Vec<Steer> {
+    std::mem::take(&mut *STEER.lock().unwrap_or_else(|e| e.into_inner()))
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Args {
@@ -27,6 +54,14 @@ pub struct Args {
     pub private: Option<String>,
     pub fake: bool,
     pub seconds: u64,
+    /// The user allowed Drive mode (real mouse and keyboard) in an app's
+    /// consent dialog. The command line never sets it: `--mode drive` stays
+    /// refused there.
+    pub drive_consent: bool,
+    /// The user's memory (recent tasks, stated preferences) for the planner,
+    /// sent with memory.set right after the session starts. The app keeps
+    /// it; the brain holds it for this session only.
+    pub memory: Option<String>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -37,6 +72,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         private: None,
         fake: false,
         seconds: 30,
+        memory: None,
+        drive_consent: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -126,6 +163,9 @@ pub struct RunHooks {
     /// between brain messages and before every command (Esc twice stops
     /// everything, other input takes over).
     pub user_events: UserMonitor,
+    /// Asks the user about confirmations (an app's dialog). None: every
+    /// confirmation is denied, as a headless client must.
+    pub confirm: Option<Confirmer>,
 }
 
 impl RunHooks {
@@ -134,6 +174,7 @@ impl RunHooks {
         RunHooks {
             target: FAKE_TARGET,
             user_events: Box::new(Vec::new),
+            confirm: None,
         }
     }
 }
@@ -167,6 +208,7 @@ pub fn run_with_output(
     }
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
+    cfg.drive_consent = a.drive_consent;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if cfg.platform.as_deref() == Some("windows") {
@@ -188,8 +230,14 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(ask) = hooks.confirm {
+        c.set_confirmer(ask);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
+    if let Some(m) = a.memory.as_deref().filter(|m| !m.trim().is_empty()) {
+        c.set_memory(m)?;
+    }
     let sent = c.capture_once()?;
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
@@ -205,6 +253,9 @@ pub fn run_with_output(
             Ok(())
         }
         Some(text) => {
+            // Words left over from a task that ended before they arrived
+            // belong to no task: never to this new one.
+            take_steer();
             c.send_text(text)?;
             let start = Instant::now();
             wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
@@ -271,16 +322,32 @@ fn wait_for_task<T: Transport>(
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
+    // After an action the brain waits for a frame that shows its effect:
+    // at one frame a second that was half a second per step (17.12.2026,
+    // median app_response 656 ms). So a few quick frames follow each batch.
+    let mut acted = c.results.len();
+    let mut quick = 0u8;
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
             break;
         }
         c.poll_user()?;
+        for s in take_steer() {
+            match s {
+                Steer::Say(text) => c.steer(&text)?,
+                Steer::Stop => c.stop_by_user()?,
+            }
+        }
         if c.stopped() {
             return Ok(());
         }
-        let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        let poll = if quick > 0 {
+            QUICK_FRAME / 2
+        } else {
+            Duration::from_millis(100)
+        };
+        let event = c.pump(remaining.min(poll))?;
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
@@ -296,9 +363,16 @@ fn wait_for_task<T: Transport>(
         if now >= budget {
             break;
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+        if c.results.len() != acted {
+            acted = c.results.len();
+            quick = QUICK_FRAMES;
+            last_frame = now;
+        }
+        let every = if quick > 0 { QUICK_FRAME } else { Duration::from_secs(1) };
+        if now.saturating_sub(last_frame) >= every {
             c.capture_once()?;
             last_frame = elapsed();
+            quick = quick.saturating_sub(1);
         }
     }
     Err(TASK_TIMEOUT.into())
@@ -333,11 +407,78 @@ mod tests {
         v.iter().map(|x| x.to_string()).collect()
     }
 
+    /// The steer inbox is one per process: tests that drain it take turns.
+    static INBOX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn words_said_while_the_task_runs_go_to_it_and_stopp_stops() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::{Incoming, mem_pair};
+        use serde_json::json;
+
+        let _turn = INBOX.lock().unwrap_or_else(|e| e.into_inner());
+        let (transport, mut brain) = mem_pair();
+        let (backends, _) = fakes::backends(Some(FAKE_TARGET));
+        let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        steer(Steer::Say("  nein, die andere Mail  ".into()));
+        steer(Steer::Say("   ".into())); // nothing said: nothing sent
+        steer(Steer::Stop);
+        let budget = Duration::from_secs(5);
+        let outcome = wait_for_task(&mut c, budget, || Duration::ZERO);
+        assert_eq!(outcome, Ok(()));
+        assert!(c.stopped());
+        let mut kinds = Vec::new();
+        while let Ok(Some(Incoming::Text(t))) = brain.recv(Duration::from_millis(10)) {
+            let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+            kinds.push((v["type"].as_str().unwrap().to_string(), v["data"]["text"].clone()));
+        }
+        let steered: Vec<_> = kinds.iter().filter(|(k, _)| k == ev::INPUT_TEXT_STEER).collect();
+        assert_eq!(steered.len(), 1);
+        assert_eq!(steered[0].1, json!("nein, die andere Mail"));
+        assert!(kinds.iter().any(|(k, _)| k == ev::INPUT_NACK));
+        assert!(take_steer().is_empty());
+    }
+
+    #[test]
+    fn quick_frames_follow_an_action() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        let _turn = INBOX.lock().unwrap_or_else(|e| e.into_inner());
+        let (transport, mut brain) = mem_pair();
+        let (backends, h) = fakes::backends(Some(FAKE_TARGET));
+        let mut c = Client::new(ClientConfig::new("test"), transport, backends);
+        let created = json!({"session": "s_1", "brain": "test"});
+        brain
+            .send_text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+        c.capture_once().unwrap();
+        let batch = json!({"frame_seq": 1, "cmds": [{"cmd_id": "c1", "line": "click 10 20", "mode": "dry-run"}]});
+        brain
+            .send_text(encode(ev::COMMANDS, Some("s_1"), 1.0, 2, &batch))
+            .unwrap();
+        // 0.8 s: no once-a-second frame yet, only the quick ones.
+        let start = Instant::now();
+        let outcome = wait_for_task(&mut c, Duration::from_millis(800), || start.elapsed());
+        assert_eq!(outcome, Err(TASK_TIMEOUT.into()));
+        assert_eq!(c.results.len(), 1);
+        assert_eq!(*h.grabs.borrow(), 1 + u32::from(QUICK_FRAMES));
+    }
+
     #[test]
     fn refresh_only_while_the_task_is_pending() {
         use crate::protocol::{encode, ev};
         use crate::transport::mem_pair;
         use serde_json::json;
+
+        let _turn = INBOX.lock().unwrap_or_else(|e| e.into_inner());
 
         let check = |states: &[&str], seconds, expected, frames| {
             let (transport, mut brain) = mem_pair();

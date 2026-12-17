@@ -1380,6 +1380,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "windive"
+version = "0.1.0"
+dependencies = [
+ "freefall-client-core",
+ "freefall-windows",
+ "windows",
+]
+
+[[package]]
+name = "windive-setup"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "windows"
 version = "0.62.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

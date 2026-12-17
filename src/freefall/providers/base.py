@@ -91,6 +91,8 @@ class StreamTiming:
     done_at: float | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    # Of input_tokens, how many came from the provider's prompt cache.
+    cached_tokens: int | None = None
 
     def mark_headers(self) -> None:
         if self.headers_at is None:

@@ -24,7 +24,20 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         # Keep latency low: no reasoning tokens unless the model requires them.
         p["reasoning"] = {"enabled": False}
         p["usage"] = {"include": True}
+        if self.model.startswith("anthropic/"):
+            mark_cache(p["messages"])
         return p
+
+
+def mark_cache(messages: list[dict]) -> None:
+    """Anthropic models cache only behind an explicit marker (Gemini and
+    DeepSeek cache by themselves). The system prompt stays the same for a
+    whole run while the context after it changes every turn, so the marker
+    goes on the system prompt: from the second turn on it is read from the
+    cache at a tenth of the price and starts faster."""
+    for m in messages:
+        if m.get("role") == "system" and isinstance(m.get("content"), str) and m["content"]:
+            m["content"] = [{"type": "text", "text": m["content"], "cache_control": {"type": "ephemeral"}}]
 
 
 async def list_models(base_url: str = "https://openrouter.ai/api/v1") -> list[dict]:

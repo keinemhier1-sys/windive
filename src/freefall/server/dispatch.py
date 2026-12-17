@@ -12,7 +12,16 @@ from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
-from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
+from ..commands import (
+    COORD_VERBS,
+    ELEMENT_REF_VERBS,
+    GUIDE_VERBS,
+    MUTATING,
+    Command,
+    describe_command,
+    parse_line,
+    quote,
+)
 from ..elements import _clean_text
 from ..platforms import resolve_platform
 from ..act.keys import normalize_key
@@ -176,6 +185,10 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        shown = cmd.args.get("shown_text") if isinstance(getattr(cmd, "args", None), dict) else None
+        if shown and cmd.verb not in ("type", "el_type"):
+            # The text a Post/Send press publishes (brain/loop.py).
+            what += "\nText im Feld: " + " | ".join(quote(t) for t in shown)
         approved = await s.request(
             key,
             "confirm.request",
@@ -348,6 +361,13 @@ class WireSink(Executor):
 # unknown still stops the task, and so does every refusal in Drive mode, where
 # the real pointer and keyboard are in play.
 RECOVERY_HINTS = {
+    # Outlook's mail body and sender stopped whole tasks (Windive, 17.12.2026).
+    "element_no_text": "that element does not take text directly (a mail body or document, for example). Click "
+    'into it at its position, then type the text with type "...".',
+    "already_typed": "that text was already typed in this task; typing it again would put it in twice. Look at "
+    "the field (inspect it if the screenshot is unclear) and go on with the next step, or say done.",
+    "field_read_only": "that field is read-only (a sender filled in by the app, for example). Leave it as it is "
+    "and go on with the next field.",
     "no_target_app": 'no app is receiving input yet. Write open "App name" for the app you need, or click '
     "inside one of its windows first; system-wide shortcuts such as Spotlight do not work here.",
     "open_not_found": "no app or folder has that name on this computer. Use the exact app name, or do the job "
@@ -356,6 +376,11 @@ RECOVERY_HINTS = {
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
+    # Windows background input posts window messages and cannot hold Ctrl,
+    # Alt, Shift or Win; the task stopped at "select all" (Windive).
+    "modifier_shortcut": "this computer cannot press shortcuts with Ctrl, Alt, Shift or Win in this mode. "
+    "To replace text in a field, triple-click the field (that selects its text) and type; to submit, press "
+    "return alone; for a web address, click the address bar and type. Do not try another modifier shortcut.",
     "background_focus": "focusing that element would bring its app to the front, which Background mode never "
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
@@ -604,6 +629,12 @@ class SessionBrain(Brain):
     async def report_updates(self):
         """Re-send clocks that gained app response or feedback since."""
         for t in self.timings:
+            # Lines that never got a command id (instant commands, lines the
+            # session refused, the pointer lane) were never reported, and
+            # report() needs the id: KeyError 'cmd_id' ended the task after
+            # a spoken "öffne bitte Chrome" (Windive, Windows).
+            if "cmd_id" not in t.extra:
+                continue
             if t.app_response_t is not None and t.extra.get("reported") != (
                 t.app_response_t,
                 t.feedback_t,

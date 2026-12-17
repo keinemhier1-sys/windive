@@ -272,11 +272,21 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         // Only when no modern pattern is there: one action, chosen here, never a try-and-fall-through.
         AxAction::Press if p.default_action => UiaAct::DefaultAction,
         AxAction::Press => return Err("bad_command: element has no press action".into()),
+        // A one-line field gets exactly the text: appending put
+        // "TestEinkaufEinkaufEinkauf" into Outlook's subject when the user
+        // asked to change it (17.12.2026); in a subject, an address or a
+        // search box appending is almost never meant. A document, or an
+        // edit that already holds several lines, keeps what it holds (a
+        // reply's quoted mail).
         AxAction::Insert(text) if p.value => {
             let current = current.ok_or("bad_command: could not read the current field value")?;
-            UiaAct::SetValue(format!("{current}{text}"))
+            if e.control_type == control::EDIT && !current.contains('\n') {
+                UiaAct::SetValue(text.clone())
+            } else {
+                UiaAct::SetValue(format!("{current}{text}"))
+            }
         }
-        AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
+        AxAction::Insert(_) => return Err("element_no_text: element takes no text".into()),
     })
 }
 
@@ -431,8 +441,12 @@ mod tests {
         assert!(plan_act(button, &AxAction::Insert("x".into()), None, false).is_err());
         assert_eq!(plan_act(field, &AxAction::Press, None, false).unwrap(), UiaAct::Focus);
         let insert = AxAction::Insert("lo".into());
+        // A one-line field holds exactly the text afterwards; several lines
+        // keep what they hold.
         let set = plan_act(field, &insert, Some("hel"), false).unwrap();
-        assert_eq!((set.via(), set), ("ax-value", UiaAct::SetValue("hello".into())));
+        assert_eq!((set.via(), set), ("ax-value", UiaAct::SetValue("lo".into())));
+        let lines = plan_act(field, &insert, Some("a\nhel"), false).unwrap();
+        assert_eq!(lines, UiaAct::SetValue("a\nhello".into()));
         let empty = plan_act(field, &insert, Some(""), false).unwrap();
         assert_eq!(empty, UiaAct::SetValue("lo".into()));
         assert!(plan_act(field, &insert, None, false).is_err());

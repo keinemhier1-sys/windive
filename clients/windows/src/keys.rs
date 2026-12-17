@@ -52,6 +52,10 @@ const NAMED: &[(&str, u16)] = &[
     ("right", 0x27),
     ("down", 0x28),
     ("forwarddelete", 0x2E),
+    // "press del" / "entf" (17.12.2026: "unsupported Windows key: del").
+    ("del", 0x2E),
+    ("entf", 0x2E),
+    ("insert", 0x2D),
     ("help", 0x2F),
     ("cmd", 0x5B),
     ("win", 0x5B),
@@ -79,6 +83,9 @@ const EXTENDED: &[&str] = &[
     "right",
     "down",
     "forwarddelete",
+    "del",
+    "entf",
+    "insert",
     "cmd",
     "win",
     "rightcmd",
@@ -117,8 +124,8 @@ pub fn virtual_key(key: &str) -> Result<Vk, String> {
 }
 
 /// The virtual keys of [`EXTENDED`], for messages built from a code.
-pub const EXTENDED_VKS: [u16; 16] = [
-    0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x5B, 0x5C, 0xA3, 0xA5, 0xAD, 0xAE, 0xAF,
+pub const EXTENDED_VKS: [u16; 17] = [
+    0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0xA3, 0xA5, 0xAD, 0xAE, 0xAF,
 ];
 
 pub fn is_extended(key: &str) -> bool {
@@ -548,7 +555,10 @@ pub fn records_with(
                 if !matches!(reach, Some(r) if r <= 32767) {
                     return Err("scroll distance exceeds the Windows wheel range".into());
                 }
-                for (flags, lines) in [(MOUSEEVENTF_WHEEL, *dy), (MOUSEEVENTF_HWHEEL, -*dx)] {
+                // Positive dy scrolls down (the planner's sign; Linux and the
+                // Mac app agree), and Windows' wheel scrolls down on a
+                // negative delta. Horizontal: positive is right on both.
+                for (flags, lines) in [(MOUSEEVENTF_WHEEL, -*dy), (MOUSEEVENTF_HWHEEL, *dx)] {
                     if lines != 0 {
                         out.push(Record::Mouse {
                             dx: 0,
@@ -675,13 +685,13 @@ mod tests {
                 Record::Mouse {
                     dx: 0,
                     dy: 0,
-                    data: -240,
+                    data: 240,
                     flags: MOUSEEVENTF_WHEEL
                 },
                 Record::Mouse {
                     dx: 0,
                     dy: 0,
-                    data: -120,
+                    data: 120,
                     flags: MOUSEEVENTF_HWHEEL
                 },
             ]

@@ -33,6 +33,7 @@ pub mod win;
 
 use freefall_client_core::fakes;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::session::Confirmer;
 
 pub const CLIENT_NAME: &str = concat!(
     "freefall-windows/",
@@ -80,8 +81,15 @@ pub fn main() -> i32 {
 }
 
 /// A real run, with the bundled brain started first when none listens
-/// (public #1213), before anything is shared.
-fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+/// (public #1213), before anything is shared. Public for Windive, which
+/// runs each task from its tray app.
+pub fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
+    run_real_with(a, None, print)
+}
+
+/// [`run_real`] with someone to ask about confirmations (Windive's dialog).
+/// None denies every confirmation, as the headless client must.
+pub fn run_real_with(a: &Args, confirm: Option<Confirmer>, print: impl FnMut(String)) -> Result<(), String> {
     let exe = std::env::current_exe().unwrap_or_default();
     let mut started = brain::ensure(&a.brain, &exe, brain::START_WAIT)?;
     if let Some(b) = &started {
@@ -90,7 +98,7 @@ fn run_real(a: &Args, print: impl FnMut(String)) -> Result<(), String> {
         }
     }
     eprintln!("{}", disclosure(a));
-    let result = real(a, print);
+    let result = real(a, confirm, print);
     match &mut started {
         // The brain this run started: if it died, its own output says why.
         Some(b) => result.map_err(|e| match b.exited() {
@@ -112,7 +120,7 @@ pub fn explain(error: String) -> String {
 }
 
 #[cfg(windows)]
-fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+fn real(a: &Args, confirm: Option<Confirmer>, output: impl FnMut(String)) -> Result<(), String> {
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
@@ -122,15 +130,17 @@ fn real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         target: target.unwrap_or(FAKE_TARGET),
         // The session owns the monitor; the hooks come off when it ends.
         user_events: Box::new(move || monitor.drain()),
+        confirm,
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
 
 #[cfg(not(windows))]
-fn real(_: &Args, _: impl FnMut(String)) -> Result<(), String> {
+fn real(_: &Args, _: Option<Confirmer>, _: impl FnMut(String)) -> Result<(), String> {
     let _ = RunHooks {
         target: FAKE_TARGET,
         user_events: Box::new(Vec::new),
+        confirm: None,
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }
@@ -173,7 +183,7 @@ mod tests {
     fn real_backends_say_where_they_run() {
         #[cfg(not(windows))]
         assert!(
-            real(&runner::parse_args(&[]).unwrap(), |_| {})
+            real(&runner::parse_args(&[]).unwrap(), None, |_| {})
                 .unwrap_err()
                 .contains("Windows only")
         );
