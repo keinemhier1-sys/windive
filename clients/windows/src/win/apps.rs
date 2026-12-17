@@ -170,12 +170,40 @@ pub fn known(name: &str) -> bool {
     if super::find_target(name).is_ok() || !start_menu_links(name).is_empty() {
         return true;
     }
+    if store_app_id(name).is_some() {
+        return true;
+    }
     let exe = if name.to_lowercase().ends_with(".exe") {
         name.to_string()
     } else {
         format!("{name}.exe")
     };
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&exe).is_file()))
+}
+
+/// Store apps (Rechner, Fotos, Uhr, Kamera ...) have no shortcut in the
+/// Start-menu folders; Windows lists them only as start apps. "Öffne den
+/// Rechner" failed with "weder als Programm noch im Startmenü" (17.12.2026).
+/// Asks PowerShell's Get-StartApps for the first app whose name contains
+/// `name`, exact names first: slow (about a second), so only as the last try.
+fn store_app_id(name: &str) -> Option<String> {
+    let clean: String = name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '.').collect();
+    let clean = clean.trim();
+    if clean.len() < 2 {
+        return None;
+    }
+    let script = format!(
+        "$a = @(Get-StartApps); $m = @($a | Where-Object {{ $_.Name -eq '{clean}' }}) + @($a | Where-Object {{ $_.Name -like '*{clean}*' }}); if ($m) {{ $m[0].AppID }}"
+    );
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
+    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!id.is_empty() && !id.contains('\n')).then_some(id)
 }
 
 pub fn open(name: &str, wait: Duration) -> Result<String, String> {
@@ -195,7 +223,8 @@ pub fn open(name: &str, wait: Duration) -> Result<String, String> {
     let launched = shell_open(name)
         || start_menu_links(name)
             .first()
-            .is_some_and(|l| shell_open(&l.to_string_lossy()));
+            .is_some_and(|l| shell_open(&l.to_string_lossy()))
+        || store_app_id(name).is_some_and(|id| shell_open(&format!("shell:AppsFolder\\{id}")));
     if !launched {
         return Err(format!("„{name}“ wurde weder als Programm noch im Startmenü gefunden"));
     }
@@ -284,6 +313,15 @@ pub(crate) fn bring_forward(pid: u32) {
 
 #[cfg(test)]
 mod tests {
+
+    /// Needs a Windows with the Calculator app: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn the_calculator_is_found_as_a_start_app() {
+        assert!(super::store_app_id("Rechner").is_some_and(|id| id.contains("WindowsCalculator")));
+        assert!(super::store_app_id("Gibtsnichtxyz").is_none());
+    }
+
     use super::*;
 
     #[test]

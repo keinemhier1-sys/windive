@@ -579,7 +579,7 @@ pub fn brain_src() -> Option<PathBuf> {
 /// with Windive), but importing Windive's brain code first when there is one.
 fn brain_command(py: &Path, addr: std::net::SocketAddr) -> Command {
     let Some(src) = brain_src() else {
-        return brain::command(py, addr);
+        return brain::command(py, addr, &owner_token());
     };
     let mut cmd = Command::new(py);
     cmd.args(["-I", "-B", "-c", BRAIN_BOOT])
@@ -589,8 +589,19 @@ fn brain_command(py: &Path, addr: std::net::SocketAddr) -> Command {
         .arg("--port")
         .arg(addr.port().to_string())
         .env("FREEFALL_EXIT_WITH_APP", "1")
-        .env_remove("FREEFALL_OWNER_TOKEN");
+        // Freefall 0.3.0: the brain serves only the app holding this token,
+        // so no other program on the computer can drive it.
+        .env(freefall_client_core::owner::TOKEN_ENV, owner_token());
     cmd
+}
+
+/// The token of the brain Windive started: one per brain start.
+static OWNER_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+
+fn owner_token() -> String {
+    let t = freefall_client_core::owner::random_hex().unwrap_or_default();
+    *OWNER_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = (!t.is_empty()).then(|| t.clone());
+    t
 }
 
 /// `python -I -c BRAIN_BOOT <src> serve ...`: -I keeps PYTHONPATH and user
@@ -1506,6 +1517,10 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
         seconds: TASK_SECONDS,
         drive_consent: drive,
         memory: remembered,
+        // The setup window names the provider the key goes to, and the
+        // user chose it there: Freefall's terminal question before the
+        // first frame has no terminal to ask in here.
+        yes: true,
     };
     // The question box takes the front; in Drive mode the target gets it
     // back before the next key goes out.
@@ -1519,7 +1534,8 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
         yes
     });
     let speak = settings::speak_on();
-    match freefall_windows::run_real_with(&a, Some(ask), |line| {
+    let token = OWNER_TOKEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match freefall_windows::run_real_with(&a, Some(ask), token, |line| {
         if speak && let Some(said) = line.strip_prefix("say: ") {
             crate::speak::say(said);
         }
