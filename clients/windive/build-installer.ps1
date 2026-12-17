@@ -1,4 +1,4 @@
-# Baut dist\Windive-Setup.exe: eine Datei mit Windive, Gehirn und Python.
+﻿# Baut dist\Windive-Setup.exe: eine Datei mit Windive, Gehirn und Python.
 #
 #   .\clients\windive\build-installer.ps1
 #
@@ -14,7 +14,9 @@
 
 param(
     [string]$Python = "C:\Program Files\Freefall\brain\python",
-    [string]$Target = "C:\ft"
+    [string]$Target = "C:\ft",
+    # Python mit pip, falls das Paket-Python keins hat.
+    [string]$HostPython = "python"
 )
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -47,6 +49,17 @@ robocopy "$repo\src\freefall" "$stage\bin\brain-src\freefall" /E /XD __pycache__
 if ($LASTEXITCODE -ge 8) { throw "robocopy brain-src" }
 robocopy $Python "$stage\brain\python" /E /XD __pycache__ /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy python" }
+# Die Startwort-Einrichtung installiert numpy und onnxruntime mit pip. Das
+# eingebettete Python, das Freefall auf GitHub baut, hat kein pip (das lokale
+# Freefall-Python schon): fehlt es, kommt es hier dazu, sonst scheitert
+# "Auf Startwort hören" bei jeder frischen Installation (17.12.2026).
+$sp = "$stage\brain\python\Lib\site-packages"
+if (-not (Test-Path "$sp\pip")) {
+    & $HostPython -m pip install --quiet --disable-pip-version-check --no-deps --target $sp "pip==26.3"
+    if ($LASTEXITCODE) { throw "pip nachrüsten" }
+    & "$stage\brain\python\python.exe" -I -m pip --version
+    if ($LASTEXITCODE) { throw "pip im Paket läuft nicht" }
+}
 $global:LASTEXITCODE = 0
 $license = Get-Content "$repo\LICENSE" -Raw
 @"
