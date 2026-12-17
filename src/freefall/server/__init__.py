@@ -288,7 +288,13 @@ def ws_logger() -> logging.Logger:
 async def serve(host, port, cfg):
     hub = Hub(cfg, owner_token=take_owner_token())
     path = socket_path(port)
-    async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+    # ping_timeout: a client answers pings only while it reads, and it does
+    # not read while its confirmation dialog waits for the user. With the
+    # default 20 s the brain dropped the task 40 s into a "Senden?" question
+    # (Windive, 17.12.2026). Five minutes still finds a client that is gone.
+    async with listen(
+        hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger(), ping_timeout=300
+    ):
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:
