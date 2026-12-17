@@ -48,7 +48,7 @@ Windive ist eine Windows-App auf Basis von [Freefall](https://github.com/walidbo
 
 ## Installation
 
-1. **[Windive-Setup.exe herunterladen](https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe)** und starten. Das Setup ist noch nicht signiert: Windows SmartScreen fragt nach, dann auf „Weitere Informationen“ → „Trotzdem ausführen“ klicken.
+1. **[Windive-Setup.exe herunterladen](https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe)** und starten. Das Setup ist noch nicht signiert: Windows SmartScreen fragt nach, dann auf „Weitere Informationen“ → „Trotzdem ausführen“ klicken. GitHub Actions baut das Setup bei jeder Änderung aus diesem Quellcode ([Windive-Workflow](https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml)); ab dem nächsten Release ist der Download genau dieser Bau.
 2. Beim ersten Start öffnet sich die **Einrichtung**. Dort trägst du einen API-Schlüssel ein, z. B. von [DeepSeek](https://platform.deepseek.com) (günstig, auch für die Spracherkennung) oder [OpenRouter](https://openrouter.ai) (viele Modelle). Die Kosten richten sich nach deinem Anbieter; Windive selbst ist kostenlos.
 3. Rechtsklick auf das Windive-Symbol unten rechts → **„Auf Startwort hören“** und optional **„Eigenes Codewort einlernen …“**.
 

@@ -11,6 +11,7 @@ A voice-and-screen assistant for Windows that operates your apps for you.</p>
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 and 11">
+  <a href="https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml"><img src="https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml/badge.svg" alt="Build"></a>
   <img src="https://img.shields.io/badge/built%20on-Freefall-black" alt="Built on Freefall">
 </p>
 
@@ -49,7 +50,7 @@ Windive is a Windows app built on [Freefall](https://github.com/walidboulanouar/
 
 ## Install
 
-1. **[Download Windive-Setup.exe](https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe)** and run it. The installer is not signed yet: Windows SmartScreen will ask, click "More info" → "Run anyway". If you prefer, build it yourself from source (below).
+1. **[Download Windive-Setup.exe](https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe)** and run it. The installer is not signed yet: Windows SmartScreen will ask, click "More info" → "Run anyway". GitHub Actions builds the installer from this source on every push ([Windive workflow](https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml)); from the next release on, the download is that build. Or build it yourself (below).
 2. On first start the **setup window** opens. Enter an API key, for example from [DeepSeek](https://platform.deepseek.com) (cheap, also does speech recognition) or [OpenRouter](https://openrouter.ai) (many models). You pay your provider; Windive itself is free.
 3. Right-click the Windive icon in the tray → **"Auf Startwort hören"** (listen for the wake word) and optionally **"Eigenes Codewort einlernen …"** (train your own).
 
