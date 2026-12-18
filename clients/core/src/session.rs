@@ -923,15 +923,49 @@ impl<T: Transport> Client<T> {
                     && matches!(current.role.as_str(), "field" | "document" | "combobox") =>
             {
                 let AxAction::Insert(text) = &action else { return Err(e) };
-                self.b.ax.act(target, &current, &AxAction::Focus)?;
+                self.focus_or_click(target, &current)?;
                 let mapping = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
                 let events = plan::plan(&Line::Type { text: text.clone() }, &mapping)?;
                 self.b.input.post(&events, self.cfg.mode, Some(target))?;
                 "ax-focus+keys"
             }
+            Err(e)
+                if matches!(action, AxAction::Focus | AxAction::Press)
+                    && FOCUS_TO_FRONT.load(std::sync::atomic::Ordering::Relaxed)
+                    && matches!(current.role.as_str(), "field" | "document") =>
+            {
+                self.click_into(target, &current).map_err(|_| e)?;
+                "click-focus"
+            }
             r => r?,
         };
         Ok(json!({ "via": via, "element": read_back }))
+    }
+
+    /// Focus a text element; where UI Automation refuses (Outlook's inline
+    /// reply: SetFocus fails with 0x80131509, 18.12.2026), click into it as
+    /// a person would.
+    fn focus_or_click(&mut self, target: TargetBinding, el: &AxElement) -> Result<(), String> {
+        match self.b.ax.act(target, el, &AxAction::Focus) {
+            Ok(_) => Ok(()),
+            Err(e) => self.click_into(target, el).map_err(|_| e),
+        }
+    }
+
+    /// A click near the top left of a text element: in a mail body the
+    /// middle holds the quoted mail, and the reply goes above it.
+    fn click_into(&mut self, target: TargetBinding, el: &AxElement) -> Result<(), String> {
+        let mapping = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
+        let click = Line::Click {
+            x: el.x + (el.w / 2).min(40),
+            y: el.y + (el.h / 2).min(12),
+            button: lines::Button::Left,
+            count: 1,
+        };
+        let events = plan::plan(&click, &mapping)?;
+        self.b.input.post(&events, self.cfg.mode, Some(target))?;
+        std::thread::sleep(Duration::from_millis(150));
+        Ok(())
     }
 
     /// Feed one user input event from the OS monitor. Esc twice stops the

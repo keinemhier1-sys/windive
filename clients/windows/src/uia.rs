@@ -170,10 +170,28 @@ fn non_empty(s: &str) -> Option<String> {
 /// `start_time` answers the start time of a pid (GetProcessTimes), so each
 /// node carries the app instance it belongs to and the core can drop nodes
 /// of any other process.
+/// Word's editor, also the body of an Outlook mail, names its text area
+/// "1-Seiteninhalt" / "Page 1 content". The planner took it for something
+/// else, typed the reply into the subject line, and it went out like that
+/// (18.12.2026). Said plainly, with the original name kept.
+fn body_name(name: &str) -> String {
+    let page = |rest: &str| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+    let is_body = name.strip_suffix("-Seiteninhalt").is_some_and(page)
+        || name
+            .strip_prefix("Page ")
+            .and_then(|r| r.strip_suffix(" content"))
+            .is_some_and(page);
+    if is_body {
+        format!("Textkörper / message body ({name})")
+    } else {
+        name.to_string()
+    }
+}
+
 pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode {
     AxNode {
         role: role_of(e.control_type, &e.class_name).to_string(),
-        title: non_empty(&e.name),
+        title: non_empty(&body_name(&e.name)),
         label: non_empty(&e.help_text),
         placeholder: None,
         id: non_empty(&e.automation_id),
@@ -332,6 +350,20 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_word_body_is_named_as_a_body() {
+        assert_eq!(
+            body_name("1-Seiteninhalt"),
+            "Textkörper / message body (1-Seiteninhalt)"
+        );
+        assert_eq!(
+            body_name("Page 2 content"),
+            "Textkörper / message body (Page 2 content)"
+        );
+        assert_eq!(body_name("Betreff"), "Betreff");
+        assert_eq!(body_name("-Seiteninhalt"), "-Seiteninhalt");
+    }
+
     use super::*;
     use freefall_client_core::privacy::element_table;
 

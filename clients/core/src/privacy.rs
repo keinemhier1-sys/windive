@@ -311,10 +311,19 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             walk(c, binding, frame, in_doc, inner, out);
         }
     }
-    for r in roots {
+    // Windows come upper first (the Windows client reads them so), and the
+    // upper window's controls come first: sorted by position across all
+    // windows, Outlook's mail list in the main window filled the table and
+    // the body of the reply on top fell off the end; the reply was typed
+    // into the subject line and sent like that (18.12.2026).
+    let mut window_of: Vec<usize> = Vec::new();
+    for (w, r) in roots.iter().enumerate() {
         walk(r, binding, frame, false, None, &mut found);
+        window_of.resize(found.len(), w);
     }
-    found.sort_by_key(|(g, _, n, _)| (*g, n.rect[1], n.rect[0]));
+    let mut found: Vec<(usize, _)> = window_of.into_iter().zip(found).collect();
+    found.sort_by_key(|(w, (g, _, n, _))| (*g, *w, n.rect[1], n.rect[0]));
+    let mut found: Found = found.into_iter().map(|(_, f)| f).collect();
     // Over the budget, a web page's rows and cells go first: they frame
     // links and buttons that are listed anyway, and pressing them does
     // nothing. The "In den Einkaufswagen" button fell off the end, so a
@@ -532,6 +541,21 @@ mod tests {
         let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+    }
+
+    #[test]
+    fn the_upper_window_keeps_its_controls_when_the_table_is_full() {
+        // The reply window on top, its body low on the screen; the main
+        // window under it with a long mail list higher up.
+        let mut reply = node("window", "AW: Test", APP, [0, 100, 400, 200]);
+        reply
+            .children
+            .push(node("field", "Textkörper", APP, [10, 250, 300, 40]));
+        let mut main = node("window", "Posteingang", APP, [0, 0, 400, 300]);
+        main.children = (0..200).map(|i| node("cell", "Mail", APP, [i, 10, 1, 1])).collect();
+        let (table, truncated) = element_table(&[reply, main], APP, [400, 300]);
+        assert!(truncated);
+        assert_eq!(table[0].title.as_deref(), Some("Textkörper"));
     }
 
     #[test]

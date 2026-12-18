@@ -354,6 +354,12 @@ def _mono_to_session(clock: SessionClock, mono: float | None) -> float | None:
     return None if mono is None else clock.from_mono(mono)
 
 
+# After a click changed the screen: wait until it stays still this long,
+# at most QUIET_MAX_S, before looking again.
+QUIET_GAP_S = 0.6
+QUIET_MAX_S = 2.5
+
+
 class FrameSource(Protocol):
     def latest(self, n: int = 1) -> list[Frame]: ...
     def newest(self) -> Frame | None: ...
@@ -2308,6 +2314,9 @@ class Brain:
                 self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
             )
             moved = self._moved_since_mutation(self._last_posted_client_t)
+            cmd = self._last_mutating_cmd
+            if changed is not None and cmd is not None and cmd.verb in ("click", "double", "el_press"):
+                await self._until_quiet(changed)
             if changed is None and not moved and self._last_mutating_cmd is not None:
                 cmd = self._last_mutating_cmd
                 if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
@@ -2325,6 +2334,26 @@ class Brain:
                     )
             self._last_mutating_cmd = None
         return no_change
+
+    async def _until_quiet(self, first) -> None:
+        """After a click, wait while the screen keeps changing (bounded).
+        The first change is often only the pressed button: Outlook's Reply
+        opens its window about a second later, the model saw the old screen
+        and asked to press Reply again (Windive, 18.12.2026)."""
+        last_seq = getattr(first, "seq", None)
+        if last_seq is None:
+            return
+        loop = asyncio.get_running_loop()
+        end = loop.time() + QUIET_MAX_S
+        while (left := end - loop.time()) > 0:
+            seq = last_seq
+            nxt = await self.ring.wait_for(
+                lambda f, seq=seq: bool(getattr(f, "changed", False)) and getattr(f, "seq", -1) > seq,
+                min(QUIET_GAP_S, left),
+            )
+            if nxt is None:
+                return
+            last_seq = nxt.seq
 
     def _moved_since_mutation(self, client_t: float | None) -> bool:
         """The ring counted a changed frame since the last click or Return.
