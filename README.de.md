@@ -3,92 +3,167 @@
 <p align="center"><a href="README.md">English</a> · <b>Deutsch</b></p>
 
 <p align="center"><b>Sag es. Windive klickt.</b><br>
-Ein Sprach- und Bildschirm-Assistent für Windows, der deine Programme für dich bedient.</p>
+Der Sprach- und Bildschirm-Assistent für Windows, der deine Programme für dich bedient.<br>
+Quelloffen, mit eigenem Schlüssel, auf Wunsch komplett lokal.</p>
 
 <p align="center">
   <a href="https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe"><img src="https://img.shields.io/badge/Download-Windive%20f%C3%BCr%20Windows-0078D4?style=for-the-badge&logo=windows" alt="Windive für Windows herunterladen"></a>
 </p>
 <p align="center">
+  <a href="https://github.com/keinemhier1-sys/windive/releases/latest"><img src="https://img.shields.io/github/v/release/keinemhier1-sys/windive?label=Version" alt="Neueste Version"></a>
+  <a href="https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml"><img src="https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml/badge.svg" alt="Bau"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/Lizenz-MIT-blue" alt="Lizenz: MIT"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 und 11">
   <img src="https://img.shields.io/badge/basiert%20auf-Freefall-black" alt="Basiert auf Freefall">
 </p>
 
+<p align="center"><img src="assets/windive-panel.jpg" width="460" alt="Das Windive-Fenster: Eingabe mit Mikrofon, Modusschalter und die Antwort auf „Wie ist das Wetter in Hamburg?“"></p>
+
 ---
 
 Du sagst **„Hey Windy, öffne Outlook und schreib Anna eine Mail mit Betreff Einkauf“**, und Windive macht es: Es öffnet das Programm, findet die Felder, tippt und fragt nach, bevor etwas gesendet, gelöscht oder gekauft wird.
 
-Windive ist eine Windows-App auf Basis von [Freefall](https://github.com/walidboulanouar/freefall), dem quelloffenen Sprach- und Bildschirm-Agenten. Freefall liefert das „Gehirn“ (Planung, Sicherheitsprüfung, Modellanbindung). Windive baut darauf eine Oberfläche, die man unter Windows den ganzen Tag per Stimme benutzen kann.
+## Auf einen Blick
 
-## Was Windive kann
+| | |
+|---|---|
+| ⚡ **Schnell ohne KI** | Knöpfe per Name drücken, rechnen, Wetter, Listen, Medien, Timer: in Millisekunden, ohne Modell |
+| 🔴 **Live-Gespräch** | Dauergespräch mit Gemini Live oder OpenAI Realtime, das den Bildschirm mitsieht und mitten im Satz handelt |
+| 🏠 **Komplett lokal** | Mit Ollama bleiben Bildschirm und Planung auf deinem PC |
+| 🎙 **Eigenes Codewort** | „Hey Windy“ in einer Minute eingelernt, erkannt auf dem eigenen Rechner |
+| 🗣 **Dazwischenreden** | „Nein, der Betreff soll Wochenende heißen“ korrigiert die laufende Aufgabe |
+| 🔒 **Sicher im Code** | Senden, Löschen, Kaufen und Bezahlen fragen immer nach. Esc zweimal stoppt alles |
 
-### Sprechen statt klicken
-- **Eigenes Codewort.** Neben „Hey Jarvis“ lernst du in einer Minute dein eigenes Wort ein, z. B. „Hey Windy“: fünfmal sagen, einmal einen normalen Satz, fertig. Es bleiben nur Zahlen gespeichert, die Aufnahmen werden gelöscht.
-- **Gesprächsmodus.** Nach dem Wecken hört Windive weiter zu. Du gibst einfach den nächsten Auftrag, ohne erneutes Codewort. „Danke“ beendet das Gespräch.
-- **Dazwischenreden.** Während Windive arbeitet, sagst du „nein, der Betreff soll Einkauf heißen“, und es korrigiert mitten in der Aufgabe. „Stopp“ hält sofort an.
-- **Andere Programme werden leiser**, solange Windive zuhört. Ein YouTube-Video im Hintergrund stört so nicht mehr.
-- **Erkennt das Satzende auch bei Geräuschen.** Es misst das Grundgeräusch im Raum, statt auf völlige Stille zu warten.
-- **Rechte Strg-Taste halten und sprechen** geht immer, ganz ohne Codewort.
-- **Liest Antworten vor** (Windows-Stimmen, auf Wunsch abschaltbar).
+## So schnell wie möglich
 
-### Arbeitet in deinen Programmen
-- **Modus „Handeln“:** Windive bedient das Zielprogramm im Hintergrund. Du kannst daneben weiterarbeiten.
-- **Felder direkt ansprechen** über die Windows-Bedienungshilfen (UI Automation): Betreff, Empfänger und Suchfelder werden gezielt gefüllt, statt blind zu klicken. Einzeilige Felder werden ersetzt, Mailtexte ergänzt.
-- **Schnell:** Nach jeder Aktion kommen sofort drei kurze Bilder, und Klicks auf Links und Tabs brauchen keine lange Prüfung.
-- **Kurzbefehle auf Deutsch:** „neuer Tab“, „größer“, „rückgängig“, „wie spät ist es“, „suche nach …“, „gehe zu …“ laufen sofort, ohne KI-Aufruf.
-- **Diktieren mit Absätzen:** „neuer Absatz“ und „neue Zeile“ werden zu Umbrüchen.
-- **Begleiter „Windi“** fliegt dorthin, wo Windive gerade klickt, damit du siehst, was passiert.
+Windive nimmt immer den schnellsten Weg und fragt die KI nur, wenn es nötig ist:
+
+```mermaid
+flowchart LR
+    A["Du sagst etwas"] --> B{"Kurzbefehl?<br/>rechnen, Wetter, Timer,<br/>Lautstärke, Listen"}
+    B -- ja --> B1["sofort erledigt<br/>(Millisekunden)"]
+    B -- nein --> C{"Knopf mit Namen?<br/>„Klick auf Speichern“"}
+    C -- ja --> C1["über Windows gedrückt<br/>(~0,1 s, kein Bildschirmfoto)"]
+    C -- nein --> D["KI plant mit Blick<br/>auf den Bildschirm"]
+    D --> E{"Senden, Löschen,<br/>Kaufen, Bezahlen?"}
+    E -- ja --> F["fragt dich zuerst"]
+    E -- nein --> G["handelt"]
+```
+
+Gemessen: „Klick auf Sieben“ im Windows-Rechner dauerte **72 ms**, der Weg über ein Modell mehrere Sekunden.
+
+## Die vier KI-Modi
+
+Im Menü am Symbol unter **„KI-Modus“** wählst du, wie Windive denkt:
+
+| Modus | Wofür | Was er tut |
+|---|---|---|
+| **Schnell** | Alltag | Claude Haiku oder das erste Modell, für das ein Schlüssel da ist. Standard, günstig |
+| **Gründlich** | knifflige Programme | Claude Sonnet: weniger Fehlklicks, teurer |
+| **Lokal** | Privatsphäre, keine Kosten | ein Bildmodell in [Ollama](https://ollama.com) auf diesem PC, z. B. `ollama pull qwen2.5vl:7b`. Das Gehirn bekommt keinen Schlüssel und kann deshalb nichts ins Netz schicken |
+| **Live** | Gespräch statt Auftrag | Gemini Live oder OpenAI Realtime sieht den Bildschirm, antwortet mit Stimme und handelt, während du sprichst. Sprechtaste oder Mikrofonknopf startet und beendet es, Esc zweimal auch. Tippen geht ebenfalls |
+
+## Alle Funktionen
+
+<details open>
+<summary><b>🎙 Sprechen statt klicken</b></summary>
+
+- **Eigenes Codewort.** Neben „Hey Jarvis“ lernst du in einer Minute dein eigenes Wort ein: fünfmal sagen, einmal einen normalen Satz. Es bleiben nur Zahlen gespeichert, die Aufnahmen werden gelöscht. Die Erkennung läuft auf deinem PC.
+- **Gesprächsmodus.** Nach dem Wecken hört Windive weiter zu, der nächste Auftrag braucht kein Codewort. „Danke“ beendet das Gespräch.
+- **Dazwischenreden.** Mitten in der Aufgabe korrigieren; „Stopp“ hält sofort an.
+- **Andere Programme werden leiser**, solange Windive zuhört.
+- **Erkennt das Satzende auch bei Geräuschen**, weil es das Grundgeräusch im Raum misst.
+- **Rechte Strg-Taste halten und sprechen** geht immer.
+- **Liest Antworten vor** mit den Windows-Stimmen (abschaltbar).
+- **Diktieren** ins Programm vorne, „neuer Absatz“ und „neue Zeile“ werden zu Umbrüchen.
+</details>
+
+<details open>
+<summary><b>⚡ Sofort, ohne KI</b></summary>
+
+- **Knöpfe per Name:** „Klick auf Speichern“, „Drück OK“, „Zeig auf Suchen“ (rahmt nur ein).
+- **Nummern:** „Nummern zeigen“ nummeriert alle Bedienelemente, „Klick 12“ wählt eins.
+- **Rechnen:** „Was ist 15 Prozent von 80?“, „Wurzel aus 144“, „12 mal 7“.
+- **Wetter:** „Wie ist das Wetter in Hamburg?“ über wttr.in.
+- **Listen:** Einkaufsliste, Aufgabenliste, Merkliste: hinzufügen, vorlesen, leeren.
+- **Erinnerungen und Timer:** „Erinnere mich in 20 Minuten an die Wäsche“, „Erinnere mich um 9:30 an die Tabletten“. Sie überstehen einen Neustart.
+- **Medien und System:** Pause, nächster Titel, lauter, stumm, „Lautstärke auf 30“, Bildschirmfoto, Bildschirm sperren.
+- **Vorlesen:** „Lies das vor“ liest den markierten Text.
+- **Nochmal:** wiederholt den letzten Auftrag.
+- **Browser-Kurzbefehle:** „neuer Tab“, „größer“, „rückgängig“, „suche nach …“, „gehe zu …“, „wie spät ist es“.
+</details>
+
+<details open>
+<summary><b>🖥 Arbeitet in deinen Programmen</b></summary>
+
+- **Vier Arten zu helfen:** *Probe* (zeigt nur), *Zeigen* (erklärt mit Markierungen), *Handeln* (im Hintergrund, deine Maus bleibt frei), *Steuern* (echte Maus und Tastatur).
+- **Felder direkt ansprechen** über die Windows-Bedienungshilfen: Betreff, Empfänger und Suchfelder werden gezielt gefüllt statt blind angeklickt.
+- **Mail:** „Neue Mails?“ liest Absender und Betreff vor, „Lies die Mail vor“, „Antworte …“ schreibt die Antwort und hält vor dem Senden an.
+- **Begleiter „Windi“** fliegt dorthin, wo Windive gerade klickt.
 - **Gedächtnis:** „Merk dir: …“ und Vorlieben wie „nenn mich Alex“ (abschaltbar, lokal gespeichert).
+- **Aufgabenfenster** mit Status, Mikrofonknopf, Modusschalter und einer Karte je Auftrag mit allen Schritten und Zeiten.
+- **Updates:** prüft beim Start auf GitHub, Installation mit einem Klick.
+</details>
 
-### Sicher
-- **Senden, Löschen, Kaufen, Bezahlen fragt immer nach.** Das ist im Code festgelegt, nicht nur in der Anleitung für das Modell.
+<details open>
+<summary><b>🔒 Sicher</b></summary>
+
+- **Senden, Löschen, Kaufen, Bezahlen fragt immer nach.** Im Code festgelegt, nicht nur in der Anleitung für das Modell, und das in jedem KI-Modus.
 - Passwortfelder werden nie gelesen oder befüllt.
 - Deine Schlüssel liegen im Windows-Tresor, nicht in Dateien.
 - Esc zweimal schnell stoppt alles.
+- Das Setup wird von GitHub Actions aus genau diesem Quellcode gebaut.
+</details>
 
 ## Installation
 
-1. **[Windive-Setup.exe herunterladen](https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe)** und starten. Das Setup ist noch nicht signiert: Windows SmartScreen fragt nach, dann auf „Weitere Informationen“ → „Trotzdem ausführen“ klicken. GitHub Actions baut das Setup bei jeder Änderung aus diesem Quellcode ([Windive-Workflow](https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml)); ab dem nächsten Release ist der Download genau dieser Bau.
-2. Beim ersten Start öffnet sich die **Einrichtung**. Dort trägst du einen API-Schlüssel ein, z. B. von [DeepSeek](https://platform.deepseek.com) (günstig, auch für die Spracherkennung) oder [OpenRouter](https://openrouter.ai) (viele Modelle). Die Kosten richten sich nach deinem Anbieter; Windive selbst ist kostenlos.
+1. **[Windive-Setup.exe herunterladen](https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe)** und starten. Das Setup ist noch nicht signiert: Windows SmartScreen fragt nach, dann auf „Weitere Informationen“ → „Trotzdem ausführen“ klicken.
+2. Beim ersten Start öffnet sich die **Einrichtung**. Dort trägst du einen API-Schlüssel ein, z. B. von [Anthropic](https://console.anthropic.com), [OpenRouter](https://openrouter.ai), [Google Gemini](https://aistudio.google.com) (auch für Live) oder [DeepSeek](https://platform.deepseek.com) (günstig, auch für die Spracherkennung). Die Kosten richten sich nach deinem Anbieter; Windive selbst ist kostenlos. Für den Modus *Lokal* brauchst du keinen.
 3. Rechtsklick auf das Windive-Symbol unten rechts → **„Auf Startwort hören“** und optional **„Eigenes Codewort einlernen …“**.
 
-Das Gehirn (Python) ist im Setup enthalten, du musst nichts weiter installieren. Für das Startwort lädt Windive einmalig etwa 115 MB Erkennungsmodelle (mit geprüften Prüfsummen).
+Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive einmalig etwa 115 MB Erkennungsmodelle mit geprüften Prüfsummen.
 
 ## Beispiele zum Ausprobieren
 
 | Du sagst | Windive |
 |---|---|
 | „Hey Windy, wie spät ist es?“ | sagt die Uhrzeit, sofort |
-| „Öffne Opera und gehe zu wikipedia.de“ | öffnet den Browser und die Seite |
-| „Suche nach Bremen“ (ohne Codewort, im Gespräch) | sucht auf der offenen Seite |
-| „Scrolle runter“ | scrollt im Programm, in dem es gerade arbeitet |
-| „Schreib Anna eine Mail mit Betreff Einkauf und Text Hallo, neuer Absatz, bis später“ | füllt Outlook aus und fragt vor dem Senden |
+| „Öffne Opera und geh auf wikipedia.org“ | öffnet den Browser und die Seite |
+| „Schreib Anna eine Mail, Betreff Einkauf, Text Hallo, neuer Absatz, bis später“ | füllt Outlook aus und fragt vor dem Senden |
 | „Nein, der Betreff soll Wochenende heißen“ (während es arbeitet) | korrigiert mitten in der Aufgabe |
-| „Stopp“ | hält sofort an |
-| „Erinnere mich in 20 Minuten an die Wäsche“ / „Timer 10 Minuten“ | meldet sich pünktlich mit Ton und Stimme |
-| „Pause“, „nächster Titel“, „lauter“, „Ton aus“ | Medien- und Lautstärketasten, ganz ohne KI |
-| „Lies mir das vor“ | liest den markierten Text vor |
-| „Schreib mit“ … „Diktat Ende“ | tippt alles Gesagte ins Programm vorne, mit Absätzen |
-| „Nochmal“ | wiederholt den letzten Auftrag |
-| „Was ist 15 Prozent von 80?“ | rechnet sofort, ohne KI |
-| „Wie ist das Wetter in Bremen?“ | fragt wttr.in und liest es vor |
-| „Setz Milch und Eier auf die Einkaufsliste“ / „Was steht auf der Einkaufsliste?“ | führt Listen, liest sie vor |
-| „Lautstärke auf 30“, „Mach einen Screenshot“, „Sperre den Bildschirm“ | direkt erledigt |
-| „Klick auf Speichern“, „Zeig auf Suchen“ | findet den Knopf über Windows selbst und drückt ihn in unter 0,1 s, ohne Screenshot und ohne KI |
+| „Klick auf Speichern“, „Zeig auf Suchen“ | findet den Knopf über Windows und drückt ihn in unter 0,1 s |
 | „Nummern zeigen“ → „Klick 12“ | nummeriert alle Bedienelemente, Auswahl per Zahl |
+| „Was ist 15 Prozent von 80?“ | rechnet sofort |
+| „Wie ist das Wetter in Bremen?“ | fragt wttr.in und liest es vor |
+| „Setz Milch und Eier auf die Einkaufsliste“ | führt Listen, die du dir vorlesen lassen kannst |
+| „Erinnere mich in 20 Minuten an die Wäsche“ | meldet sich pünktlich, auch nach einem Neustart |
+| „Pause“, „nächster Titel“, „Lautstärke auf 30“ | Medien und Lautstärke, ohne KI |
+| „Diktat“ … „Diktat beenden“ | tippt mit, was du sagst |
 | „Neue Mails?“ | liest Absender und Betreff der ungelesenen vor |
-| „Danke“ | beendet das Gespräch |
+| *(Live)* „Was siehst du auf meinem Bildschirm?“ | antwortet mit Stimme, während du weitersprichst |
+| „Stopp“ | hält sofort an |
 
-## KI-Modus: vier zur Wahl
+## Neu
 
-Im Menü am Symbol unter „KI-Modus“:
-
-| Modus | Was er tut |
+| Version | Was dazukam |
 |---|---|
-| Schnell | Claude Haiku (oder das erste Modell, für das ein Schlüssel da ist). Standard, günstig |
-| Gründlich | Claude Sonnet: weniger Fehlklicks, teurer |
-| Lokal | ein Bildmodell in [Ollama](https://ollama.com) auf diesem PC, z. B. `ollama pull qwen2.5vl:7b`. Bildschirm und Planung verlassen den PC nicht, keine Kosten |
-| Live | ein Dauergespräch mit Gemini Live oder OpenAI Realtime, das den Bildschirm mitsieht und antwortet, während du sprichst. Sprechtaste oder Mikrofonknopf startet und beendet es, Esc zweimal auch |
+| **0.7** | KI-Modus zur Wahl: Schnell, Gründlich, Lokal (Ollama), Live (Gemini Live / OpenAI Realtime) |
+| **0.6** | Knöpfe per Name und Nummer drücken, ohne KI in rund 0,1 s |
+| **0.5** | Rechnen, Wetter, Listen, Lautstärke, Bildschirmfoto, Sperren; Erinnerungen überstehen Neustarts |
+| **0.4** | Erinnerungen, Timer, Medientasten, Diktat, „Nochmal“, Updates aus der App |
+
+Alle Versionen: [Releases](https://github.com/keinemhier1-sys/windive/releases).
+
+## Windive im Vergleich
+
+| | Windive | OpenAI Skydive |
+|---|---|---|
+| Windows | ✅ | angekündigt (bisher nur macOS) |
+| Quelloffen | ✅ MIT | ❌ |
+| Eigener Schlüssel, freie Modellwahl | ✅ Claude, Gemini, OpenAI, DeepSeek, OpenRouter | nur OpenAI |
+| Komplett lokal möglich | ✅ Ollama | ❌ |
+| Live-Gespräch mit Bildschirm | ✅ Gemini Live / OpenAI Realtime | ✅ |
+| Bestätigung bei Senden/Kaufen im Code | ✅ | – |
 
 ## Aus dem Quellcode bauen
 
@@ -100,17 +175,16 @@ cd windive
 .\build-installer.ps1   # erzeugt dist\Windive-Setup.exe
 ```
 
-Der Windows-Teil liegt in `clients/windive` (Oberfläche, Sprache, Codewort) und `clients/windows` (Eingabe, Bildschirm, UI Automation). Das Gehirn liegt in `src/freefall`.
+Der Windows-Teil liegt in `clients/windive` (Oberfläche, Sprache, Codewort, Live) und `clients/windows` (Eingabe, Bildschirm, UI Automation). Das Gehirn liegt in `src/freefall`.
 
-## Stand und nächste Schritte
+## Als Nächstes
 
-Windive ist jung und wird täglich benutzt und verbessert. Seit 0.2.0 hat es ein eigenes, dunkles Aufgabenfenster. Als Nächstes geplant:
-- Mails prüfen, vorlesen und beantworten als fertige Abläufe
 - Signiertes Setup
+- Englische Oberfläche
+- Lokale Spracherkennung, damit *Lokal* auch die Stimme auf dem PC behält
 
 Fehler und Ideen gerne als [Issue](https://github.com/keinemhier1-sys/windive/issues).
 
 ## Danke, Freefall
 
-Windive steht auf den Schultern von **[Freefall](https://github.com/walidboulanouar/freefall)** von Walid Boulanouar und Mitwirkenden. Die gesamte Freefall-Geschichte ist in diesem Repository erhalten. Das ursprüngliche Freefall-README findest du unter [docs/FREEFALL.md](docs/FREEFALL.md). Beide stehen unter der [MIT-Lizenz](LICENSE).
-
+Windive steht auf den Schultern von **[Freefall](https://github.com/walidboulanouar/freefall)** von Walid Boulanouar und Mitwirkenden. Freefall liefert das Gehirn: Planung, Sicherheitsprüfung, Modellanbindung und den Live-Modus. Die gesamte Freefall-Geschichte ist in diesem Repository erhalten, das ursprüngliche README liegt unter [docs/FREEFALL.md](docs/FREEFALL.md). Beide stehen unter der [MIT-Lizenz](LICENSE).

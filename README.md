@@ -3,60 +3,127 @@
 <p align="center"><b>English</b> · <a href="README.de.md">Deutsch</a></p>
 
 <p align="center"><b>Say it. Windive clicks.</b><br>
-A voice-and-screen assistant for Windows that operates your apps for you.</p>
+The voice-and-screen assistant for Windows that operates your apps for you.<br>
+Open source, bring your own key, fully local if you like.</p>
 
 <p align="center">
   <a href="https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe"><img src="https://img.shields.io/badge/Download-Windive%20for%20Windows-0078D4?style=for-the-badge&logo=windows" alt="Download Windive for Windows"></a>
 </p>
 <p align="center">
+  <a href="https://github.com/keinemhier1-sys/windive/releases/latest"><img src="https://img.shields.io/github/v/release/keinemhier1-sys/windive?label=version" alt="Latest version"></a>
+  <a href="https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml"><img src="https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml/badge.svg" alt="Build"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows" alt="Windows 10 and 11">
-  <a href="https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml"><img src="https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml/badge.svg" alt="Build"></a>
   <img src="https://img.shields.io/badge/built%20on-Freefall-black" alt="Built on Freefall">
 </p>
+
+<p align="center"><img src="assets/windive-panel.jpg" width="460" alt="The Windive window: input with mic button, mode switch and the answer to a weather question"></p>
 
 ---
 
 You say **"Hey Windy, open Outlook and write Anna an email with the subject Groceries"**, and Windive does it: it opens the app, finds the fields, types, and asks before anything is sent, deleted or bought.
 
-Windive is a Windows app built on [Freefall](https://github.com/walidboulanouar/freefall), the open-source voice-and-screen agent. Freefall provides the brain (planning, safety gate, model access). Windive adds what it takes to use it by voice all day on Windows.
+## At a glance
 
-## What it does
+| | |
+|---|---|
+| ⚡ **Fast without AI** | Press buttons by name, calculate, weather, lists, media, timers: in milliseconds, no model |
+| 🔴 **Live conversation** | An always-on talk with Gemini Live or OpenAI Realtime that watches the screen and acts mid-sentence |
+| 🏠 **Fully local** | With Ollama, screen and planning stay on your PC |
+| 🎙 **Your own wake word** | Train "Hey Windy" in a minute, detected on your own machine |
+| 🗣 **Interrupt and correct** | "No, the subject should be Weekend" corrects the running task |
+| 🔒 **Safe in code** | Send, delete, buy and pay always ask first. Esc twice stops everything |
 
-### Talk instead of click
-- **Your own wake word.** Besides "Hey Jarvis", train your own in a minute: say it five times, then one normal sentence. Only numbers are kept; the recordings are deleted. Wake-word detection runs locally.
+## As fast as possible
+
+Windive always takes the fastest path and asks a model only when it has to:
+
+```mermaid
+flowchart LR
+    A["You say something"] --> B{"Quick command?<br/>calculate, weather, timer,<br/>volume, lists"}
+    B -- yes --> B1["done at once<br/>(milliseconds)"]
+    B -- no --> C{"Button by name?<br/>'Click Save'"}
+    C -- yes --> C1["pressed through Windows<br/>(~0.1 s, no screenshot)"]
+    C -- no --> D["model plans<br/>looking at the screen"]
+    D --> E{"Send, delete,<br/>buy, pay?"}
+    E -- yes --> F["asks you first"]
+    E -- no --> G["acts"]
+```
+
+Measured: "click Seven" in the Windows Calculator took **72 ms**; the same through a model takes seconds.
+
+## Four AI modes
+
+In the tray menu under **"KI-Modus"** you choose how Windive thinks:
+
+| Mode | For | What it does |
+|---|---|---|
+| **Fast** | everyday use | Claude Haiku, or the first model a key reaches. Default, cheap |
+| **Thorough** | tricky apps | Claude Sonnet: fewer wrong clicks, costs more |
+| **Local** | privacy, no costs | a vision model in [Ollama](https://ollama.com) on this PC, e.g. `ollama pull qwen2.5vl:7b`. The brain gets no key, so it cannot send anything online |
+| **Live** | conversation instead of tasks | Gemini Live or OpenAI Realtime watches the screen, answers by voice and acts while you talk. The talk key or the mic button starts and ends it, so does Esc twice. Typing works too |
+
+## Everything it does
+
+<details open>
+<summary><b>🎙 Talk instead of click</b></summary>
+
+- **Your own wake word.** Besides "Hey Jarvis", train your own in a minute: say it five times, then one normal sentence. Only numbers are kept; the recordings are deleted. Detection runs on your PC.
 - **Conversation mode.** After waking, Windive keeps listening, so the next request needs no wake word. "Thanks" ends it.
-- **Interrupt and correct.** While it works, say "no, the subject should be Weekend" and it corrects course mid-task. "Stop" halts at once.
-- **Ducks other apps** while it listens, so a video in the background does not drown you out.
-- **Finds the end of your sentence in noise** by measuring the room's background level instead of waiting for silence.
-- **Hold right Ctrl and talk** always works, wake word or not.
+- **Interrupt and correct** mid-task; "Stop" halts at once.
+- **Ducks other apps** while it listens.
+- **Finds the end of your sentence in noise** by measuring the room's background level.
+- **Hold right Ctrl and talk** always works.
 - **Reads answers aloud** with the Windows voices (can be turned off).
+- **Dictation** into the app in front; "new paragraph" and "new line" become line breaks.
+</details>
 
-### Works inside your apps
-- **"Act" mode** drives the target app in the background while you keep working.
-- **UI Automation first:** subject, recipient and search fields are filled directly instead of clicked blindly. One-line fields are replaced, message bodies appended.
-- **Fast:** three short frames right after each action, and clicks on links and tabs skip the long check.
-- **Instant shortcuts** ("new tab", "zoom in", "undo", "what time is it", "search for …", "go to …") run without a model call. These are German phrases for now; everything else goes to the model, which understands English too.
-- **Dictation with paragraphs:** "new paragraph" and "new line" become line breaks.
-- **"Windi", a small companion,** flies to where Windive is clicking so you can see what happens.
+<details open>
+<summary><b>⚡ Instant, no model</b></summary>
+
+- **Buttons by name:** "Click Save", "press OK", "point to Search" (only highlights it).
+- **Numbers:** "show numbers" labels every control, "click 12" picks one.
+- **Calculate:** "what is 15 percent of 80", "square root of 144", "12 times 7".
+- **Weather** for any place through wttr.in.
+- **Lists:** shopping, to-do and notes lists: add, read out, clear.
+- **Reminders and timers** that survive a restart.
+- **Media and system:** pause, next track, louder, mute, "volume to 30", screenshot, lock the screen.
+- **Read aloud** the selected text.
+- **Again** repeats the last task.
+- **Browser shortcuts:** new tab, zoom in, undo, search for …, go to …, what time is it.
+
+These quick commands understand German phrasing for now; everything else goes to the model, which understands English too.
+</details>
+
+<details open>
+<summary><b>🖥 Works inside your apps</b></summary>
+
+- **Four ways to help:** *Probe* (shows only), *Show* (explains with markers), *Act* (in the background, your mouse stays free), *Drive* (real mouse and keyboard).
+- **UI Automation first:** subject, recipient and search fields are filled directly instead of clicked blindly.
+- **Mail:** "any new mail?" reads sender and subject, "read the mail", "reply …" writes the answer and stops before Send.
+- **"Windi", a small companion,** flies to where Windive is clicking.
 - **Memory:** "remember: …" and preferences like "call me Alex" (optional, stored locally).
-- **A clean task window:** status, input with mic button, mode switch, and a card with each step, its time, corrections and errors, plus a Stop button.
+- **Task window** with status, mic button, mode switch and a card per task with every step and its time.
+- **Updates:** checks GitHub at start, installs with one click.
+</details>
 
-### Safe by design
-- **Send, delete, buy and pay always ask first.** This is enforced in code, not only in the model's instructions.
+<details open>
+<summary><b>🔒 Safe by design</b></summary>
+
+- **Send, delete, buy and pay always ask first.** Enforced in code, not only in the model's instructions, in every AI mode.
 - Password fields are never read or filled.
 - API keys live in the Windows Credential Manager, not in files.
 - Press Esc twice to stop everything.
+- GitHub Actions builds the installer from exactly this source.
+</details>
 
 ## Install
 
-1. **[Download Windive-Setup.exe](https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe)** and run it. The installer is not signed yet: Windows SmartScreen will ask, click "More info" → "Run anyway". GitHub Actions builds the installer from this source on every push ([Windive workflow](https://github.com/keinemhier1-sys/windive/actions/workflows/windive.yml)); from the next release on, the download is that build. Or build it yourself (below).
-2. On first start the **setup window** opens. Enter an API key, for example from [DeepSeek](https://platform.deepseek.com) (cheap, also does speech recognition) or [OpenRouter](https://openrouter.ai) (many models). You pay your provider; Windive itself is free.
+1. **[Download Windive-Setup.exe](https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe)** and run it. The installer is not signed yet: Windows SmartScreen will ask, click "More info" → "Run anyway".
+2. On first start the **setup window** opens. Enter an API key, for example from [Anthropic](https://console.anthropic.com), [OpenRouter](https://openrouter.ai), [Google Gemini](https://aistudio.google.com) (also for Live) or [DeepSeek](https://platform.deepseek.com) (cheap, also does speech recognition). You pay your provider; Windive itself is free. The *Local* mode needs no key.
 3. Right-click the Windive icon in the tray → **"Auf Startwort hören"** (listen for the wake word) and optionally **"Eigenes Codewort einlernen …"** (train your own).
 
-The brain (Python) ships inside the installer. For the wake word, Windive downloads about 115 MB of detection models once, checked against pinned hashes.
-
-The interface is in German for now. English labels are welcome as a contribution.
+The brain (Python) ships inside the installer. For the wake word, Windive downloads about 115 MB of detection models once, checked against pinned hashes. The interface is in German for now.
 
 ## Try these
 
@@ -64,33 +131,41 @@ The interface is in German for now. English labels are welcome as a contribution
 |---|---|
 | "Hey Windy, what time is it?" | tells the time, instantly |
 | "Open Opera and go to wikipedia.org" | opens the browser and the page |
-| "Scroll down" | scrolls in the app it is working in |
 | "Write Anna an email, subject Groceries, text Hi, new paragraph, see you" | fills in Outlook and asks before sending |
 | "No, the subject should be Weekend" (while it works) | corrects mid-task |
-| "Stop" | halts at once |
-| "Remind me in 20 minutes about the laundry" / "Timer 10 minutes" | chimes and says it when due (German phrasing for now) |
-| "Pause", "next track", "louder", "mute" | media and volume keys, no model needed |
-| "Read that to me" | reads the selected text aloud |
-| "Take dictation" … "end dictation" | types what you say into the app in front, with paragraphs |
-| "Again" | repeats the last task |
-| "What is 15 percent of 80?" | calculates instantly, no model (German phrasing) |
+| "Click Save", "point to Search" | finds the button through Windows and presses it in under 0.1 s |
+| "Show numbers" → "click 12" | numbers every control; pick one by number |
+| "What is 15 percent of 80?" | calculates instantly |
 | "What's the weather in Bremen?" | asks wttr.in and reads it out |
 | "Put milk and eggs on the shopping list" | keeps lists you can have read out |
-| "Volume to 30", "take a screenshot", "lock the screen" | done directly |
-| "Click Save", "point to Search" | finds the button through Windows UI Automation and presses it in under 0.1 s, no screenshot, no model |
-| "Show numbers" → "click 12" | numbers every control on screen; pick one by number |
+| "Remind me in 20 minutes about the laundry" | chimes on time, even after a restart |
+| "Pause", "next track", "volume to 30" | media and volume, no model |
+| "Take dictation" … "end dictation" | types what you say |
 | "Any new mail?" | reads out sender and subject of the unread mails |
+| *(Live)* "What do you see on my screen?" | answers by voice while you keep talking |
+| "Stop" | halts at once |
 
-## AI mode: pick one of four
+## What's new
 
-In the tray menu under "KI-Modus":
-
-| Mode | What it does |
+| Version | Added |
 |---|---|
-| Fast | Claude Haiku (or the first model a key reaches). Default, cheap |
-| Thorough | Claude Sonnet: fewer wrong clicks, costs more |
-| Local | a vision model in [Ollama](https://ollama.com) on this PC, e.g. `ollama pull qwen2.5vl:7b`. Screen and planning never leave the PC, no costs |
-| Live | an always-on conversation with Gemini Live or OpenAI Realtime that watches the screen and answers while you talk. The talk key or the mic button starts and ends it, so does Esc twice |
+| **0.7** | Pick the AI mode: Fast, Thorough, Local (Ollama), Live (Gemini Live / OpenAI Realtime) |
+| **0.6** | Press buttons by name or number without a model, in about 0.1 s |
+| **0.5** | Calculate, weather, lists, volume, screenshot, lock; reminders survive restarts |
+| **0.4** | Reminders, timers, media keys, dictation, "again", updates from the app |
+
+All versions: [Releases](https://github.com/keinemhier1-sys/windive/releases).
+
+## How it compares
+
+| | Windive | OpenAI Skydive |
+|---|---|---|
+| Windows | ✅ | announced (macOS only so far) |
+| Open source | ✅ MIT | ❌ |
+| Bring your own key, any model | ✅ Claude, Gemini, OpenAI, DeepSeek, OpenRouter | OpenAI only |
+| Fully local option | ✅ Ollama | ❌ |
+| Live conversation with the screen | ✅ Gemini Live / OpenAI Realtime | ✅ |
+| Confirmation for send/buy enforced in code | ✅ | – |
 
 ## Build from source
 
@@ -102,12 +177,16 @@ cd windive
 .\build-installer.ps1   # writes dist\Windive-Setup.exe
 ```
 
-The Windows app lives in `clients/windive` (UI, voice, wake word) and `clients/windows` (input, screen capture, UI Automation). The brain is in `src/freefall`.
+The Windows app lives in `clients/windive` (UI, voice, wake word, Live) and `clients/windows` (input, screen capture, UI Automation). The brain is in `src/freefall`.
 
-## Status
+## Next up
 
-Windive is young and used daily. Next up: checking, reading and answering mail as ready-made flows, an English interface, and a signed installer. Bugs and ideas are welcome as [issues](https://github.com/keinemhier1-sys/windive/issues).
+- A signed installer
+- An English interface
+- On-device speech recognition, so *Local* keeps your voice on the PC too
+
+Bugs and ideas are welcome as [issues](https://github.com/keinemhier1-sys/windive/issues).
 
 ## Thanks, Freefall
 
-Windive stands on the shoulders of **[Freefall](https://github.com/walidboulanouar/freefall)** by Walid Boulanouar and contributors. The full Freefall history is kept in this repository; the original Freefall README is at [docs/FREEFALL.md](docs/FREEFALL.md). Both are [MIT licensed](LICENSE).
+Windive stands on the shoulders of **[Freefall](https://github.com/walidboulanouar/freefall)** by Walid Boulanouar and contributors. Freefall provides the brain: planning, the safety gate, model access and Live mode. The full Freefall history is kept in this repository; the original README is at [docs/FREEFALL.md](docs/FREEFALL.md). Both are [MIT licensed](LICENSE).
