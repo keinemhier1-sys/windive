@@ -89,6 +89,13 @@ const WM_PTT: u32 = WM_APP + 11;
 const WM_FOLLOW_END: u32 = WM_APP + 12;
 /// Words to run as a task (a correction that came after its task ended).
 const WM_RUN_TEXT: u32 = WM_APP + 13;
+/// A timer or reminder is due: the text to show and say.
+const WM_REMIND: u32 = WM_APP + 14;
+
+/// "Schreib mit": what is said goes into the app in front as text.
+static DICTATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The last request that ran as a task, for "nochmal".
+static LAST_TASK: Mutex<Option<String>> = Mutex::new(None);
 
 const ID_SHOW: usize = 1;
 const ID_PROBE: usize = 10;
@@ -105,6 +112,12 @@ const ID_SPEAK: usize = 26;
 const ID_CONVERSATION: usize = 27;
 const ID_KEYWORD: usize = 28;
 const ID_DUCK: usize = 29;
+const ID_THOROUGH: usize = 30;
+const ID_UPDATES: usize = 31;
+const ID_INSTALL_UPDATE: usize = 32;
+/// A newer release on GitHub ("v0.4.0"), found at start.
+static UPDATE: Mutex<Option<String>> = Mutex::new(None);
+const RELEASES: &str = "https://github.com/keinemhier1-sys/windive/releases";
 /// "Nochmal …": the last tasks from memory, ID_AGAIN + index.
 const ID_AGAIN: usize = 200;
 const ID_QUIT: usize = 99;
@@ -296,6 +309,7 @@ pub fn run() {
         if settings::wake_on() {
             enable_wake(main);
         }
+        check_update(main);
         // Started by hand: show the window, so the start is seen. Started
         // with Windows (--autostart): stay quiet in the tray.
         if !std::env::args().any(|a| a == "--autostart") {
@@ -632,7 +646,10 @@ fn start_brain_after(main: HWND, stopped: bool) {
     let keys: Vec<(&'static str, String)> = task::KEY_VARS.iter().filter_map(|k| key(k).map(|v| (*k, v))).collect();
     *KEYS.lock().unwrap_or_else(|e| e.into_inner()) = keys.clone();
     let has = |k: &str| keys.iter().any(|(n, _)| *n == k);
-    let (spec, label) = task::provider(has);
+    let (spec, label) = settings::thorough_on()
+        .then(|| task::thorough_provider(has))
+        .flatten()
+        .unwrap_or_else(|| task::provider(has));
     let (decider, decider_label) = task::decider(has);
     let fallback = task::fallback(spec, has);
     state().model = match decider_label {
@@ -1263,7 +1280,16 @@ fn tray_menu(main: HWND) {
         item(ID_SPEAK, "Antworten vorlesen", settings::speak_on());
         item(ID_MEMORY, "Letzte Aufträge und Vorlieben merken", settings::memory_on());
         item(ID_FORGET, "Gedächtnis löschen", false);
+        item(
+            ID_THOROUGH,
+            "Gründlich planen (Claude Sonnet: weniger Fehlklicks, teurer)",
+            settings::thorough_on(),
+        );
         item(ID_SETUP, "Einrichtung …", false);
+        item(ID_UPDATES, "Nach Updates suchen (GitHub, beim Start)", settings::updates_on());
+        if let Some(v) = UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            item(ID_INSTALL_UPDATE, &format!("Update auf {v} installieren …"), false);
+        }
         item(ID_AUTOSTART, "Mit Windows starten", settings::autostart_enabled());
         item(ID_QUIT, "Beenden", false);
         let mut pt = POINT::default();
@@ -1327,6 +1353,11 @@ fn start_text_task(text: String) {
 /// One task on a worker thread: open the app if asked, bind to the target,
 /// run the Freefall client, report each line.
 fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(String)) {
+    if let Some(q) = crate::quick::parse(text) {
+        quick(q, mode, target, out);
+        return;
+    }
+    *LAST_TASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_string());
     // Last task's drawings go when a new one starts.
     crate::ink::clear();
     crate::speak::stop();
@@ -1556,6 +1587,185 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
 }
 
 /// "Es ist 14:05 Uhr, Donnerstag, 17. Dezember 2026."
+/// Carries out a quick command (quick.rs): no model, no screen.
+fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn Fn(String)) {
+    use crate::act;
+    use crate::quick::Quick::*;
+    let say = |t: &str| {
+        if settings::speak_on() {
+            crate::speak::say(t);
+        }
+        out(format!("» {t}"));
+    };
+    // Keys go to the app in front: when the task window took the front,
+    // give it back to the app the user was in.
+    let back_to_app = || {
+        if let Some(t) = &target {
+            apps::focus(t);
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    };
+    match q {
+        PlayPause => {
+            act::key(act::VK_PLAY_PAUSE, 1);
+            out("⏯ Wiedergabe umgeschaltet.".into());
+        }
+        NextTrack => {
+            act::key(act::VK_NEXT_TRACK, 1);
+            out("⏭ Nächster Titel.".into());
+        }
+        PrevTrack => {
+            act::key(act::VK_PREV_TRACK, 1);
+            out("⏮ Vorheriger Titel.".into());
+        }
+        Mute => {
+            act::key(act::VK_MUTE, 1);
+            out("🔇 Ton umgeschaltet.".into());
+        }
+        Volume(n) => {
+            act::key(if n > 0 { act::VK_VOLUME_UP } else { act::VK_VOLUME_DOWN }, n.unsigned_abs());
+            out(format!("🔊 {} ({}{} %).", if n > 0 { "Lauter" } else { "Leiser" }, if n > 0 { "+" } else { "−" }, n.abs() * 2));
+        }
+        Desktop => {
+            act::combo(&[act::VK_LWIN, b'D' as u16]);
+            out("Desktop.".into());
+        }
+        Minimize | Maximize => {
+            back_to_app();
+            act::combo(&[act::VK_LWIN, if q == Minimize { act::VK_DOWN } else { act::VK_UP }]);
+            out(format!("{} {}.", target.as_deref().unwrap_or("Fenster"), if q == Minimize { "minimiert" } else { "maximiert" }));
+        }
+        Remind { after, what } => {
+            schedule(after, what.clone());
+            say(&format!("Okay, in {}.", spoken_duration(after)));
+        }
+        RemindAt { hour, minute, what } => {
+            use windows::Win32::System::SystemInformation::GetLocalTime;
+            // SAFETY: plain call.
+            let t = unsafe { GetLocalTime() };
+            let now = u64::from(t.wHour) * 3600 + u64::from(t.wMinute) * 60 + u64::from(t.wSecond);
+            let at = u64::from(hour) * 3600 + u64::from(minute) * 60;
+            let wait = if at > now { at - now } else { at + 86_400 - now };
+            schedule(Duration::from_secs(wait), what);
+            say(&format!("Okay, um {hour}:{minute:02} Uhr."));
+        }
+        ReadSelection => {
+            back_to_app();
+            match act::selection() {
+                Some(text) => {
+                    let short: String = text.chars().take(400).collect();
+                    out(format!("» {short}{}", if text.chars().count() > 400 { " …" } else { "" }));
+                    crate::speak::say(&text);
+                }
+                None => out("Nichts markiert: erst Text markieren, dann „lies das vor“.".into()),
+            }
+        }
+        Again => {
+            let last = LAST_TASK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            match last {
+                Some(t) => {
+                    out(format!("Nochmal: „{t}“"));
+                    run_task(&t, mode, target, out);
+                }
+                None => out("Es gab noch keinen Auftrag, den ich wiederholen kann.".into()),
+            }
+        }
+        DictateOn => {
+            DICTATING.store(true, std::sync::atomic::Ordering::Relaxed);
+            say("Diktat an. Ich schreibe mit, bis du „Diktat Ende“ sagst.");
+        }
+        DictateOff => {
+            DICTATING.store(false, std::sync::atomic::Ordering::Relaxed);
+            say("Diktat beendet.");
+        }
+    }
+}
+
+fn spoken_duration(d: Duration) -> String {
+    let s = d.as_secs();
+    match (s / 3600, (s % 3600) / 60, s % 60) {
+        (0, 0, sec) => format!("{sec} Sekunden"),
+        (0, 1, 0) => "einer Minute".into(),
+        (0, m, 0) => format!("{m} Minuten"),
+        (0, m, sec) => format!("{m} Minuten und {sec} Sekunden"),
+        (1, 0, _) => "einer Stunde".into(),
+        (1, 30, _) => "anderthalb Stunden".into(),
+        (h, 0, _) => format!("{h} Stunden"),
+        (h, m, _) => format!("{h} Stunden und {m} Minuten"),
+    }
+}
+
+/// After `after`, the main window shows and says `what`. Kept in memory
+/// only: quitting Windive drops what is still waiting.
+fn schedule(after: Duration, what: String) {
+    let main = state().main;
+    std::thread::spawn(move || {
+        std::thread::sleep(after);
+        post_box(main, WM_REMIND, what);
+    });
+}
+
+/// At start: asks GitHub for the latest release (curl ships with Windows).
+/// Only the release's version is read; nothing about the user is sent
+/// beyond the request itself.
+fn check_update(main: HWND) {
+    if !settings::updates_on() {
+        return;
+    }
+    let main = main.0 as isize;
+    std::thread::spawn(move || {
+        let mut cmd = Command::new("curl.exe");
+        cmd.args(["-s", "-m", "10", "-H", "Accept: application/vnd.github+json"])
+            .arg("https://api.github.com/repos/keinemhier1-sys/windive/releases/latest");
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let Ok(o) = cmd.output() else { return };
+        let Some(tag) = task::tag_name(&String::from_utf8_lossy(&o.stdout)) else { return };
+        if task::newer(&tag, env!("CARGO_PKG_VERSION")) {
+            *UPDATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tag.clone());
+            post_box(
+                main,
+                WM_LINE,
+                format!("⬆ Windive {tag} ist da. Installieren: Rechtsklick aufs Symbol → „Update auf {tag} installieren …“"),
+            );
+        }
+    });
+}
+
+/// Downloads the new setup and starts it; Windive quits so the setup can
+/// replace it. The setup asks before it changes anything.
+fn install_update(main: HWND) {
+    let Some(tag) = UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    append(&format!("Lade Windive {tag} …"));
+    let main = main.0 as isize;
+    std::thread::spawn(move || {
+        let path = std::env::temp_dir().join("Windive-Setup.exe");
+        let mut cmd = Command::new("curl.exe");
+        cmd.args(["-s", "-L", "-f", "-m", "300", "-o"])
+            .arg(&path)
+            .arg(format!("{RELEASES}/download/{tag}/Windive-Setup.exe"));
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let ok = cmd.status().is_ok_and(|s| s.success()) && path.metadata().is_ok_and(|m| m.len() > 1_000_000);
+        if !ok {
+            post_box(main, WM_LINE, format!("Download ging nicht. Von Hand: {RELEASES}/latest"));
+            return;
+        }
+        // Through Explorer: started from here it would inherit Windive's
+        // package redirection (see the note on explorer.exe in the docs).
+        let _ = Command::new("explorer.exe").arg(&path).spawn();
+        std::thread::sleep(Duration::from_secs(2));
+        // SAFETY: plain post to the main window.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(main)), WM_COMMAND, WPARAM(ID_QUIT), LPARAM(0));
+        }
+    });
+}
+
 fn clock() -> String {
     use windows::Win32::System::SystemInformation::GetLocalTime;
     // SAFETY: plain call, no arguments.
@@ -1897,6 +2107,25 @@ fn submit_voice(pcm: Vec<u8>, heard_freely: bool) {
                     crate::speak::say("Gern.");
                 }
             }
+            Ok(text) if DICTATING.load(std::sync::atomic::Ordering::Relaxed) => {
+                if crate::quick::is_dictate_off(&text) {
+                    DICTATING.store(false, std::sync::atomic::Ordering::Relaxed);
+                    out("Diktat beendet.".into());
+                    if settings::speak_on() {
+                        crate::speak::say("Diktat beendet.");
+                    }
+                } else {
+                    // The task window may have taken the front: the words go
+                    // to the app the user dictates into.
+                    if let Some(t) = &target {
+                        apps::focus(t);
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                    let typed = crate::quick::dictation(&text);
+                    crate::act::type_text(&format!("{typed} "));
+                    out(format!("✎ {text}"));
+                }
+            }
             Ok(text) => {
                 out(format!("> {text}"));
                 run_task(&text, mode, target, &out);
@@ -2117,6 +2346,17 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     }
                 }
                 // SAFETY: ends this thread's message loop.
+                ID_THOROUGH => {
+                    settings::set_thorough(!settings::thorough_on());
+                    append(if settings::thorough_on() {
+                        "Gründlich planen: an (Claude Sonnet). Das Gehirn startet neu …"
+                    } else {
+                        "Gründlich planen: aus (Claude Haiku). Das Gehirn startet neu …"
+                    });
+                    restart_brain(h);
+                }
+                ID_UPDATES => settings::set_updates(!settings::updates_on()),
+                ID_INSTALL_UPDATE => install_update(h),
                 ID_QUIT => unsafe { PostQuitMessage(0) },
                 _ => {}
             }
@@ -2200,6 +2440,18 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         }
         WM_SUBMIT => {
             submit();
+            LRESULT(0)
+        }
+        WM_REMIND => {
+            // SAFETY: posted by post_box with a leaked Box<String>.
+            let text = *unsafe { Box::from_raw(lp.0 as *mut String) };
+            show_popup();
+            append(&format!("⏰ {text}"));
+            // SAFETY: plain system sound.
+            unsafe {
+                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONEXCLAMATION);
+            }
+            crate::speak::say(&text);
             LRESULT(0)
         }
         WM_RUN_TEXT => {

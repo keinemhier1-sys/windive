@@ -68,6 +68,12 @@ The interface is in German for now. English labels are welcome as a contribution
 | "Write Anna an email, subject Groceries, text Hi, new paragraph, see you" | fills in Outlook and asks before sending |
 | "No, the subject should be Weekend" (while it works) | corrects mid-task |
 | "Stop" | halts at once |
+| "Remind me in 20 minutes about the laundry" / "Timer 10 minutes" | chimes and says it when due (German phrasing for now) |
+| "Pause", "next track", "louder", "mute" | media and volume keys, no model needed |
+| "Read that to me" | reads the selected text aloud |
+| "Take dictation" … "end dictation" | types what you say into the app in front, with paragraphs |
+| "Again" | repeats the last task |
+| "Any new mail?" | reads out sender and subject of the unread mails |
 
 ## Build from source
 

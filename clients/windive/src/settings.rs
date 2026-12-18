@@ -139,6 +139,25 @@ pub fn set_duck(on: bool) {
     set("duck", if on { "on" } else { "off" });
 }
 
+/// Plan with the stronger model (Claude Sonnet): fewer wrong clicks, costs
+/// more. Off unless switched on.
+pub fn thorough_on() -> bool {
+    read().lines().any(|l| l.trim() == "thorough=on")
+}
+
+pub fn set_thorough(on: bool) {
+    set("thorough", if on { "on" } else { "off" });
+}
+
+/// Ask GitHub at start whether a newer Windive is out (on unless off).
+pub fn updates_on() -> bool {
+    !read().lines().any(|l| l.trim() == "updates=off")
+}
+
+pub fn set_updates(on: bool) {
+    set("updates", if on { "on" } else { "off" });
+}
+
 #[cfg(windows)]
 mod autostart {
     use windows::Win32::System::Registry::{

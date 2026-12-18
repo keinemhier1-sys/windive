@@ -4,6 +4,13 @@
 
 fn main() {
     println!("cargo:rerun-if-env-changed=WINDIVE_PAYLOAD");
+    // The manifest goes into the exe with the MSVC linker (no extra crate).
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("setup.manifest");
+        println!("cargo:rerun-if-changed={}", manifest.display());
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
+    }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("payload.tgz");
     match std::env::var("WINDIVE_PAYLOAD") {
         Ok(p) if !p.is_empty() => {

@@ -1,0 +1,141 @@
+//! Small direct actions for the quick commands: media and window keys,
+//! typing dictated text, and the clipboard (to read the selection aloud).
+//! All of it goes to whatever has the focus, like the user's own keys.
+
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
+    VIRTUAL_KEY,
+};
+
+const CF_UNICODETEXT: u32 = 13;
+
+pub const VK_PLAY_PAUSE: u16 = 0xB3;
+pub const VK_NEXT_TRACK: u16 = 0xB0;
+pub const VK_PREV_TRACK: u16 = 0xB1;
+pub const VK_MUTE: u16 = 0xAD;
+pub const VK_VOLUME_DOWN: u16 = 0xAE;
+pub const VK_VOLUME_UP: u16 = 0xAF;
+pub const VK_LWIN: u16 = 0x5B;
+pub const VK_CONTROL: u16 = 0x11;
+pub const VK_RETURN: u16 = 0x0D;
+pub const VK_UP: u16 = 0x26;
+pub const VK_DOWN: u16 = 0x28;
+
+fn input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+fn send(inputs: &[INPUT]) {
+    // SAFETY: a slice of fully initialised INPUT records.
+    unsafe {
+        SendInput(inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// Press and release `keys` together (`[VK_LWIN, b'D']`), in order down,
+/// reversed up.
+pub fn combo(keys: &[u16]) {
+    let mut v: Vec<INPUT> = keys.iter().map(|k| input(*k, 0, KEYBD_EVENT_FLAGS(0))).collect();
+    v.extend(keys.iter().rev().map(|k| input(*k, 0, KEYEVENTF_KEYUP)));
+    send(&v);
+}
+
+pub fn key(vk: u16, times: u32) {
+    for _ in 0..times {
+        combo(&[vk]);
+    }
+}
+
+/// Types `text` as Unicode characters; line breaks go out as Enter, so a
+/// mail body gets real paragraphs.
+pub fn type_text(text: &str) {
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            combo(&[VK_RETURN]);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let mut v = Vec::new();
+        for u in line.encode_utf16() {
+            v.push(input(0, u, KEYEVENTF_UNICODE));
+            v.push(input(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+        }
+        send(&v);
+    }
+}
+
+/// The clipboard's text, if it holds any.
+pub fn clipboard() -> Option<String> {
+    // SAFETY: open, read through a locked global and close again; the data
+    // is copied out before the lock goes.
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let text = (|| {
+            let h = GetClipboardData(CF_UNICODETEXT).ok()?;
+            let g = windows::Win32::Foundation::HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let max = GlobalSize(g) / 2;
+            let len = (0..max).take_while(|i| *p.add(*i) != 0).count();
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
+            let _ = GlobalUnlock(g);
+            Some(s)
+        })();
+        let _ = CloseClipboard();
+        text
+    }
+}
+
+/// Puts `text` on the clipboard (to give back what was there before).
+pub fn set_clipboard(text: &str) {
+    let w: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: a moveable global filled while locked, handed to the
+    // clipboard, which then owns it.
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2) {
+            let p = GlobalLock(g) as *mut u16;
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+                let _ = GlobalUnlock(g);
+                let _ = SetClipboardData(CF_UNICODETEXT, Some(windows::Win32::Foundation::HANDLE(g.0)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+/// Copies the selection in the app in front (Ctrl+C) and returns it; the
+/// clipboard gets its old text back.
+pub fn selection() -> Option<String> {
+    let before = clipboard();
+    set_clipboard("");
+    combo(&[VK_CONTROL, b'C' as u16]);
+    let mut got = None;
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        if let Some(t) = clipboard().filter(|t| !t.trim().is_empty()) {
+            got = Some(t);
+            break;
+        }
+    }
+    set_clipboard(before.as_deref().unwrap_or(""));
+    got
+}

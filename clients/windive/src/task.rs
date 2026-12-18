@@ -523,6 +523,38 @@ pub fn provider(has_key: impl Fn(&str) -> bool) -> (&'static str, &'static str) 
         .unwrap_or(("fake:demo", "Demo (ohne Schlüssel, klickt nur zum Schein)"))
 }
 
+/// "Gründlich planen": Claude Sonnet instead of Haiku, for the keys that
+/// reach it. Haiku pressed 7 x 5 for "12 mal 7" on the calculator although
+/// its first plan was right (17.12.2026).
+pub fn thorough_provider(has_key: impl Fn(&str) -> bool) -> Option<(&'static str, &'static str)> {
+    if has_key("ANTHROPIC_API_KEY") {
+        Some(("anthropic:claude-sonnet-5-5", "Claude Sonnet (gründlich)"))
+    } else if has_key("OPENROUTER_API_KEY") {
+        Some(("openrouter:anthropic/claude-sonnet-5.5", "Claude Sonnet über OpenRouter (gründlich)"))
+    } else {
+        None
+    }
+}
+
+/// Whether the release tag `remote` ("v0.4.0") is newer than `local`
+/// ("0.3.0"). Anything that is not three numbers is not newer.
+pub fn newer(remote: &str, local: &str) -> bool {
+    let parse = |v: &str| -> Option<(u32, u32, u32)> {
+        let mut it = v.trim().trim_start_matches('v').split('.').map(|p| p.parse::<u32>().ok());
+        Some((it.next()??, it.next()??, it.next()??))
+    };
+    matches!((parse(remote), parse(local)), (Some(r), Some(l)) if r > l)
+}
+
+/// "tag_name" from GitHub's latest-release JSON, without a JSON parser.
+pub fn tag_name(json: &str) -> Option<String> {
+    let i = json.find("\"tag_name\"")?;
+    let rest = &json[i + 10..];
+    let start = rest.find('"')? + 1;
+    let len = rest[start..].find('"')?;
+    Some(rest[start..start + len].to_string())
+}
+
 /// Freefall's decider: it answers "is the task done?" after each turn that
 /// acted (the task ends at 0.8) and scores risk. "local" is word lists and
 /// says 0.5 to "done?" every time, so a weak planner never learned that its
@@ -1084,6 +1116,11 @@ mod tests {
     #[test]
     fn deepseek_comes_first_and_demo_last() {
         assert_eq!(provider(|_| false).0, "fake:demo");
+        assert_eq!(thorough_provider(|k| k == "OPENROUTER_API_KEY").unwrap().0, "openrouter:anthropic/claude-sonnet-5.5");
+        assert_eq!(thorough_provider(|k| k == "DEEPSEEK_API_KEY"), None);
+        assert!(newer("v0.4.0", "0.3.0") && newer("v1.0.0", "0.9.9") && !newer("v0.3.0", "0.3.0"));
+        assert!(!newer("v0.2.9", "0.3.0") && !newer("latest", "0.3.0"));
+        assert_eq!(tag_name(r#"{"url":"x","tag_name": "v0.4.0","name":"y"}"#).as_deref(), Some("v0.4.0"));
         assert_eq!(provider(|k| k == "ANTHROPIC_API_KEY").0, "anthropic:claude-haiku-5-5");
         assert_eq!(provider(|_| true).0, "anthropic:claude-haiku-5-5");
         assert_eq!(

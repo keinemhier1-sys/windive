@@ -65,6 +65,12 @@ Das Gehirn (Python) ist im Setup enthalten, du musst nichts weiter installieren.
 | „Schreib Anna eine Mail mit Betreff Einkauf und Text Hallo, neuer Absatz, bis später“ | füllt Outlook aus und fragt vor dem Senden |
 | „Nein, der Betreff soll Wochenende heißen“ (während es arbeitet) | korrigiert mitten in der Aufgabe |
 | „Stopp“ | hält sofort an |
+| „Erinnere mich in 20 Minuten an die Wäsche“ / „Timer 10 Minuten“ | meldet sich pünktlich mit Ton und Stimme |
+| „Pause“, „nächster Titel“, „lauter“, „Ton aus“ | Medien- und Lautstärketasten, ganz ohne KI |
+| „Lies mir das vor“ | liest den markierten Text vor |
+| „Schreib mit“ … „Diktat Ende“ | tippt alles Gesagte ins Programm vorne, mit Absätzen |
+| „Nochmal“ | wiederholt den letzten Auftrag |
+| „Neue Mails?“ | liest Absender und Betreff der ungelesenen vor |
 | „Danke“ | beendet das Gespräch |
 
 ## Aus dem Quellcode bauen

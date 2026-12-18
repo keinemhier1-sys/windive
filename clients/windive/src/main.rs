@@ -18,6 +18,8 @@ mod settings;
 mod task;
 
 #[cfg(windows)]
+mod act;
+#[cfg(windows)]
 mod audio;
 mod companion;
 #[cfg(windows)]
@@ -27,6 +29,7 @@ mod ink;
 mod install;
 #[cfg(windows)]
 mod nav;
+mod quick;
 #[cfg(windows)]
 mod panel;
 #[cfg(windows)]
