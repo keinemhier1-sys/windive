@@ -26,7 +26,10 @@ import time
 import urllib.request
 
 DIR = sys.argv[1]
-LIBS = os.path.join(DIR, "libs")
+# Windive passes the folder for its Python's version (libs-cp313): numpy
+# built for 3.12 does not load in 3.13, and the wake word went silent when
+# a Windive update brought a newer Python (18.12.2026).
+LIBS = os.environ.get("WINDIVE_WAKE_LIBS") or os.path.join(DIR, "libs")
 MODELS = os.path.join(DIR, "models")
 RELEASE = "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/"
 FILES = {

@@ -16,9 +16,10 @@ const ENCODER: (&str, u64) = ("encoder-model.int8.onnx", 636_386_400);
 /// What the download costs, for the menu.
 pub const SIZE_MB: u32 = 640;
 
-/// numpy, onnxruntime and onnx-asr: the wake word's package folder.
+/// numpy, onnxruntime and onnx-asr: the wake word's package folder, one per
+/// Python version (wake::libs).
 fn libs() -> Option<PathBuf> {
-    Some(crate::wake::dir()?.join("libs"))
+    crate::wake::libs()
 }
 
 fn models_root() -> Option<PathBuf> {

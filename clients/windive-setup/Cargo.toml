@@ -1,7 +1,7 @@
 [package]
 name = "windive-setup"
 description = "Windive-Setup.exe: unpacks Windive for the current user, no administrator"
-version = "0.9.6"
+version = "0.9.7"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

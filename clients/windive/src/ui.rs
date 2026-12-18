@@ -319,6 +319,25 @@ pub fn run() {
             && let Some(py) = python()
         {
             crate::localstt::warm(py, brain_src());
+        } else if settings::local_stt_on()
+            && let Some(py) = python()
+        {
+            // Switched on, but not set up for this Python (an update brought
+            // a new one): set it up again in the background. The model is
+            // already here, so only the packages load. Until then the cloud.
+            let src = brain_src();
+            std::thread::spawn(move || {
+                // The wake word's setup installs into the same folder at
+                // the same time: two pip runs there would trip over each
+                // other. Wait for it (it takes about a minute).
+                let start = std::time::Instant::now();
+                while settings::wake_on() && !wake::ready() && start.elapsed() < Duration::from_secs(300) {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                if crate::localstt::install(&py, src.as_deref(), |_| {}).is_ok() {
+                    crate::localstt::warm(py, src);
+                }
+            });
         }
         // Started by hand: show the window, so the start is seen. Started
         // with Windows (--autostart): stay quiet in the tray.
@@ -564,7 +583,7 @@ fn key(name: &str) -> Option<String> {
 
 /// Freefall's brain Python: WINDIVE_PYTHON, then a Freefall install next to
 /// Windive (`..\brain\python`), then the Freefall MSI's folder.
-fn python() -> Option<PathBuf> {
+pub(crate) fn python() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("WINDIVE_PYTHON")
         && Path::new(&p).is_file()
     {

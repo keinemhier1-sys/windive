@@ -56,16 +56,37 @@ pub fn dir() -> Option<PathBuf> {
     Some(settings::dir()?.join("wake"))
 }
 
-/// Whether the one-time setup has run.
-pub fn ready() -> bool {
-    dir().is_some_and(|d| {
-        d.join("models").join("hey_jarvis_v0.1.onnx").is_file() && d.join("libs").join("onnxruntime").is_dir()
+/// The packages (numpy, onnxruntime, onnx-asr) for the Python Windive runs:
+/// one folder per Python version. Compiled packages for 3.12 do not load in
+/// 3.13, and when a Windive update brought 3.13 the wake word and the local
+/// speech recognition went silent without a word (18.12.2026). A new
+/// Python finds its folder missing, and the setup runs again.
+pub fn libs() -> Option<PathBuf> {
+    let tag = crate::ui::python().as_deref().and_then(python_tag);
+    Some(dir()?.join(tag.map_or_else(|| "libs".to_string(), |t| format!("libs-{t}"))))
+}
+
+/// "cp313" for a Python whose folder holds python313.dll.
+pub fn python_tag(python: &Path) -> Option<String> {
+    std::fs::read_dir(python.parent()?).ok()?.flatten().find_map(|e| {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        let digits = name.strip_prefix("python3")?.strip_suffix(".dll")?.to_string();
+        (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())).then(|| format!("cp3{digits}"))
     })
+}
+
+/// Whether the one-time setup has run (for the Python Windive runs).
+pub fn ready() -> bool {
+    dir().is_some_and(|d| d.join("models").join("hey_jarvis_v0.1.onnx").is_file())
+        && libs().is_some_and(|l| l.join("onnxruntime").is_dir() && l.join("numpy").is_dir())
 }
 
 fn command(python: &Path, dir: &Path, what: &str) -> Command {
     let mut cmd = Command::new(python);
     cmd.args(["-I", "-B", "-c", SCRIPT]).arg(dir).arg(what);
+    if let Some(libs) = libs() {
+        cmd.env("WINDIVE_WAKE_LIBS", libs);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -356,5 +377,19 @@ mod floor_tests {
         let speech = SPEECH_PEAK.max(floor_of(&video) * OVER_FLOOR);
         assert!(speech > 14 && speech < 40, "{speech}");
         assert_eq!(floor_of(&std::iter::repeat_n(50, 5).collect()), 0, "too few polls");
+    }
+}
+
+#[cfg(test)]
+mod python_tag_tests {
+    #[test]
+    fn the_python_version_comes_from_its_dll() {
+        let dir = std::env::temp_dir().join(format!("windive-pytag-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("python3.dll"), b"").unwrap();
+        std::fs::write(dir.join("python313.dll"), b"").unwrap();
+        let tag = super::python_tag(&dir.join("python.exe"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(tag.as_deref(), Some("cp313"));
     }
 }
