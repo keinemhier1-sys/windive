@@ -45,6 +45,33 @@ pub fn steer(s: Steer) {
     STEER.lock().unwrap_or_else(|e| e.into_inner()).push(s);
 }
 
+/// Live mode: microphone audio waiting to go out, and agent voice waiting
+/// to be played (both PCM16 24 kHz mono).
+static LIVE_MIC: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+static LIVE_VOICE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+/// A live session is running.
+pub static LIVE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// At most 2 s of microphone audio waits; older audio is dropped.
+const LIVE_MIC_MAX: usize = 24_000 * 2 * 2;
+
+/// Hand microphone audio to the running live session.
+pub fn live_feed(pcm: &[u8]) {
+    if !LIVE_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut mic = LIVE_MIC.lock().unwrap_or_else(|e| e.into_inner());
+    mic.extend_from_slice(pcm);
+    if mic.len() > LIVE_MIC_MAX {
+        let cut = (mic.len() - LIVE_MIC_MAX) & !1;
+        mic.drain(..cut);
+    }
+}
+
+/// The agent's voice that arrived since the last call.
+pub fn live_voice() -> Vec<u8> {
+    std::mem::take(&mut *LIVE_VOICE.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 fn take_steer() -> Vec<Steer> {
     std::mem::take(&mut *STEER.lock().unwrap_or_else(|e| e.into_inner()))
 }
@@ -68,6 +95,11 @@ pub struct Args {
     /// Accept the recipients the run names without being asked (real runs
     /// ask in the terminal before the first frame).
     pub yes: bool,
+    /// Live mode: instead of one request, an always-on voice-and-screen
+    /// session with this provider ("gemini-live:…") until the user stops it
+    /// or `seconds` are up. The app feeds the microphone with [`live_feed`]
+    /// and plays [`live_voice`].
+    pub live: Option<String>,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -81,6 +113,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         memory: None,
         drive_consent: false,
         yes: false,
+        live: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -319,9 +352,13 @@ pub fn run_with_output(
     // Words left over from a task that ended before they arrived
     // belong to no task: never to this new one.
     take_steer();
-    c.send_text(text)?;
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let outcome = if let Some(provider) = &a.live {
+        live_session(&mut c, provider, Duration::from_secs(a.seconds), &mut output)
+    } else {
+        c.send_text(text)?;
+        wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed())
+    };
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -371,6 +408,104 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
             n => format!("{prefix}: {line} (x{n})"),
         })
         .collect()
+}
+
+/// A line for a `live.*` event, or the error that ends the session.
+pub fn live_line(kind: &str, data: &serde_json::Value) -> Result<Option<String>, String> {
+    let text = |k: &str| {
+        data.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    Ok(match kind {
+        "live.state" if data.get("on").and_then(|v| v.as_bool()) == Some(true) => {
+            Some(format!("live: on {}", text("provider")))
+        }
+        "live.state" => {
+            let why = text("error");
+            return Err(if why.is_empty() {
+                "live session closed".into()
+            } else {
+                why
+            });
+        }
+        "live.transcript" if data.get("final").and_then(|v| v.as_bool()) == Some(true) => {
+            let said = text("text");
+            if said.is_empty() {
+                None
+            } else if text("role") == "user" {
+                Some(format!("live.user: {said}"))
+            } else {
+                Some(format!("live.agent: {said}"))
+            }
+        }
+        _ => None,
+    })
+}
+
+/// Live mode: start the realtime session, then stream the microphone and
+/// screen frames and answer commands until the user stops (Esc twice, or
+/// [`Steer::Stop`] from the app) or `budget` is up.
+fn live_session<T: Transport>(
+    c: &mut Client<T>,
+    provider: &str,
+    budget: Duration,
+    output: &mut impl FnMut(String),
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    LIVE_MIC.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    LIVE_VOICE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    c.live_start(provider, true)?;
+    LIVE_ON.store(true, Relaxed);
+    let start = Instant::now();
+    let mut last_frame = Duration::ZERO;
+    let mut acted = c.results.len();
+    let result = (|| loop {
+        let now = start.elapsed();
+        if now >= budget {
+            return Ok(());
+        }
+        c.poll_user()?;
+        for s in take_steer() {
+            match s {
+                Steer::Stop => return Ok(()),
+                Steer::Say(text) => c.steer(&text)?,
+            }
+        }
+        if c.stopped() {
+            return Ok(());
+        }
+        let mic = std::mem::take(&mut *LIVE_MIC.lock().unwrap_or_else(|e| e.into_inner()));
+        c.send_audio(&mic)?;
+        c.pump(Duration::from_millis(40))?;
+        if !c.voice.is_empty() {
+            LIVE_VOICE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(std::mem::take(&mut c.voice));
+        }
+        for (kind, data) in std::mem::take(&mut c.live_events) {
+            if let Some(line) = live_line(&kind, &data)? {
+                output(line);
+            }
+        }
+        // One frame a second, quick ones right after an action.
+        let every = if c.results.len() != acted {
+            acted = c.results.len();
+            Duration::ZERO
+        } else {
+            Duration::from_secs(1)
+        };
+        if start.elapsed().saturating_sub(last_frame) >= every {
+            c.capture_once()?;
+            last_frame = start.elapsed();
+        }
+    })();
+    LIVE_ON.store(false, Relaxed);
+    let _ = c.live_stop();
+    result
 }
 
 /// Answer the brain until the task ends. `Ok` when it is done or the user
@@ -447,6 +582,38 @@ fn wait_for_task<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_events_become_lines_and_a_closed_session_ends_it() {
+        use serde_json::json;
+        assert_eq!(
+            live_line("live.state", &json!({"on": true, "provider": "gemini-live:x"})).unwrap(),
+            Some("live: on gemini-live:x".into())
+        );
+        assert_eq!(
+            live_line(
+                "live.transcript",
+                &json!({"role": "user", "text": " Hallo ", "final": true})
+            )
+            .unwrap(),
+            Some("live.user: Hallo".into())
+        );
+        assert_eq!(
+            live_line(
+                "live.transcript",
+                &json!({"role": "agent", "text": "Gern", "final": false})
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            live_line("live.state", &json!({"on": false, "error": "no gemini API key"})),
+            Err("no gemini API key".into())
+        );
+        // Not running: microphone audio is dropped, nothing piles up.
+        live_feed(&[1, 2, 3, 4]);
+        assert!(LIVE_MIC.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn log_lines_prefix_each_line_and_count_repeats() {

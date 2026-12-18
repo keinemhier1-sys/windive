@@ -139,14 +139,56 @@ pub fn set_duck(on: bool) {
     set("duck", if on { "on" } else { "off" });
 }
 
-/// Plan with the stronger model (Claude Sonnet): fewer wrong clicks, costs
-/// more. Off unless switched on.
-pub fn thorough_on() -> bool {
-    read().lines().any(|l| l.trim() == "thorough=on")
+/// How Windive thinks: the menu's "KI-Modus".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ai {
+    /// Claude Haiku or the first model a key reaches: quick and cheap.
+    Fast,
+    /// Claude Sonnet: fewer wrong clicks, costs more.
+    Thorough,
+    /// A vision model in Ollama on this PC: no screen leaves it, no costs.
+    Local,
+    /// One always-on voice-and-screen session (Gemini Live, OpenAI
+    /// Realtime): the talk key starts and ends it.
+    Live,
 }
 
-pub fn set_thorough(on: bool) {
-    set("thorough", if on { "on" } else { "off" });
+impl Ai {
+    pub const ALL: [Ai; 4] = [Ai::Fast, Ai::Thorough, Ai::Local, Ai::Live];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Ai::Fast => "fast",
+            Ai::Thorough => "thorough",
+            Ai::Local => "local",
+            Ai::Live => "live",
+        }
+    }
+}
+
+/// The chosen mode. "thorough=on" from 0.6 means Thorough.
+pub fn ai() -> Ai {
+    ai_from(&read())
+}
+
+pub fn ai_from(text: &str) -> Ai {
+    let mut ai = Ai::Fast;
+    for l in text.lines().map(str::trim) {
+        if l == "thorough=on" {
+            ai = Ai::Thorough;
+        }
+        if let Some(w) = l.strip_prefix("ai=")
+            && let Some(a) = Ai::ALL.iter().find(|a| a.word() == w)
+        {
+            ai = *a;
+        }
+    }
+    ai
+}
+
+pub fn set_ai(ai: Ai) {
+    set("thorough", "off");
+    set("ai", ai.word());
 }
 
 /// Ask GitHub at start whether a newer Windive is out (on unless off).
@@ -271,6 +313,15 @@ pub use environment::{remove_user_var, user_var};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ai_mode_reads_the_old_thorough_switch() {
+        assert_eq!(ai_from(""), Ai::Fast);
+        assert_eq!(ai_from("thorough=on\n"), Ai::Thorough);
+        assert_eq!(ai_from("thorough=off\nai=live\n"), Ai::Live);
+        assert_eq!(ai_from("ai=local\n"), Ai::Local);
+        assert_eq!(ai_from("ai=quatsch\n"), Ai::Fast);
+    }
 
     #[test]
     fn mode_is_read_and_never_drive() {

@@ -169,6 +169,11 @@ pub struct Client<T: Transport> {
     refusals: Vec<InputRefusal>,
     /// Longer texts typed in this session: the same one again is refused.
     typed: Vec<String>,
+    /// Live mode: the agent's voice (PCM16 24 kHz mono) not played yet.
+    pub voice: Vec<u8>,
+    /// Live mode: `live.*` events (kind, data) not handled yet.
+    pub live_events: Vec<(String, Value)>,
+    audio_seq: u32,
 }
 
 impl<T: Transport> Client<T> {
@@ -200,6 +205,9 @@ impl<T: Transport> Client<T> {
             results: Vec::new(),
             refusals: Vec::new(),
             typed: Vec::new(),
+            voice: Vec::new(),
+            live_events: Vec::new(),
+            audio_seq: 0,
         }
     }
 
@@ -328,6 +336,29 @@ impl<T: Transport> Client<T> {
 
     /// A spoken "stopp": the same as Esc twice, from the app instead of the
     /// keyboard monitor.
+    /// Live mode: one always-on voice-and-screen session with `provider`
+    /// ("gemini-live:…"); the agent's voice comes back when `speak`.
+    pub fn live_start(&mut self, provider: &str, speak: bool) -> Result<(), String> {
+        self.send(
+            "live.start",
+            &serde_json::json!({ "provider": provider, "speak": speak }),
+        )
+    }
+
+    pub fn live_stop(&mut self) -> Result<(), String> {
+        self.send("live.stop", &serde_json::json!({}))
+    }
+
+    /// Live mode: microphone audio, PCM16 24 kHz mono.
+    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
+        if self.stopped || pcm.is_empty() {
+            return Ok(());
+        }
+        self.audio_seq += 1;
+        let (now, seq) = (self.now(), self.audio_seq);
+        self.t.send_binary(media::encode(MediaKind::AudioIn, now, seq, pcm))
+    }
+
     pub fn stop_by_user(&mut self) -> Result<(), String> {
         self.stopped = true;
         self.nack_all(NackScope::Escape)
@@ -442,10 +473,25 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(b)) => {
+                // Live mode: the agent's voice.
+                if let Ok((MediaKind::VoiceOut, _, _, pcm)) = media::decode(&b) {
+                    self.voice.extend_from_slice(pcm);
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
+        if text.contains("\"live.")
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+            && let Some(kind) = v.get("type").and_then(Value::as_str)
+            && kind.starts_with("live.")
+        {
+            let data = v.get("data").cloned().unwrap_or(Value::Null);
+            self.live_events.push((kind.to_string(), data));
+            return Ok(None);
+        }
         let event = BrainEvent::parse(&text)?;
         self.handle(&event)?;
         Ok(Some(event))

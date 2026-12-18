@@ -79,6 +79,17 @@ Das Gehirn (Python) ist im Setup enthalten, du musst nichts weiter installieren.
 | „Neue Mails?“ | liest Absender und Betreff der ungelesenen vor |
 | „Danke“ | beendet das Gespräch |
 
+## KI-Modus: vier zur Wahl
+
+Im Menü am Symbol unter „KI-Modus“:
+
+| Modus | Was er tut |
+|---|---|
+| Schnell | Claude Haiku (oder das erste Modell, für das ein Schlüssel da ist). Standard, günstig |
+| Gründlich | Claude Sonnet: weniger Fehlklicks, teurer |
+| Lokal | ein Bildmodell in [Ollama](https://ollama.com) auf diesem PC, z. B. `ollama pull qwen2.5vl:7b`. Bildschirm und Planung verlassen den PC nicht, keine Kosten |
+| Live | ein Dauergespräch mit Gemini Live oder OpenAI Realtime, das den Bildschirm mitsieht und antwortet, während du sprichst. Sprechtaste oder Mikrofonknopf startet und beendet es, Esc zweimal auch |
+
 ## Aus dem Quellcode bauen
 
 ```powershell

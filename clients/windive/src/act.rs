@@ -2,7 +2,9 @@
 //! typing dictated text, and the clipboard (to read the selection aloud).
 //! All of it goes to whatever has the focus, like the user's own keys.
 
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
@@ -24,10 +26,15 @@ pub fn set_volume(percent: u32) -> bool {
         let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else {
             return false;
         };
-        let Ok(dev) = en.GetDefaultAudioEndpoint(eRender, eConsole) else { return false };
-        let Ok(vol) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else { return false };
+        let Ok(dev) = en.GetDefaultAudioEndpoint(eRender, eConsole) else {
+            return false;
+        };
+        let Ok(vol) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else {
+            return false;
+        };
         let _ = vol.SetMute(false, std::ptr::null());
-        vol.SetMasterVolumeLevelScalar(percent.min(100) as f32 / 100.0, std::ptr::null()).is_ok()
+        vol.SetMasterVolumeLevelScalar(percent.min(100) as f32 / 100.0, std::ptr::null())
+            .is_ok()
     }
 }
 
@@ -35,12 +42,21 @@ pub fn set_volume(percent: u32) -> bool {
 /// the user had it.
 pub fn click_at(x: i32, y: i32) {
     use windows::Win32::Foundation::POINT;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
     let mouse = |flags| INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
-            mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
         },
     };
     // SAFETY: pointer calls and fully initialised INPUT records.

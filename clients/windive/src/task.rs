@@ -530,7 +530,61 @@ pub fn thorough_provider(has_key: impl Fn(&str) -> bool) -> Option<(&'static str
     if has_key("ANTHROPIC_API_KEY") {
         Some(("anthropic:claude-sonnet-5-5", "Claude Sonnet (gründlich)"))
     } else if has_key("OPENROUTER_API_KEY") {
-        Some(("openrouter:anthropic/claude-sonnet-5.5", "Claude Sonnet über OpenRouter (gründlich)"))
+        Some((
+            "openrouter:anthropic/claude-sonnet-5.5",
+            "Claude Sonnet über OpenRouter (gründlich)",
+        ))
+    } else {
+        None
+    }
+}
+
+/// Ollama model names that read images (Freefall's first_model.VISION_HINTS).
+const VISION_HINTS: [&str; 13] = [
+    "qwen3-vl",
+    "qwen2.5vl",
+    "qwen3.5",
+    "holo",
+    "llava",
+    "llama3.2-vision",
+    "minicpm-v",
+    "moondream",
+    "gemma3",
+    "granite3.2-vision",
+    "mistral-small3",
+    "-vl",
+    "vision",
+];
+
+/// What to pull when no vision model is there yet.
+pub const LOCAL_SUGGESTION: &str = "qwen2.5vl:7b";
+
+/// "Lokal": the first pulled Ollama model that reads the screen, as a
+/// Freefall spec. None: Ollama has none (or is not running).
+pub fn local_provider(models: &[String]) -> Option<String> {
+    VISION_HINTS
+        .iter()
+        .find_map(|h| models.iter().find(|m| m.to_lowercase().contains(h)))
+        .map(|m| format!("ollama:{m}"))
+}
+
+/// The model names in Ollama's /api/tags answer, without a JSON parser.
+pub fn ollama_names(json: &str) -> Vec<String> {
+    json.split("\"name\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+            Some(rest[..rest.find('"')?].to_string())
+        })
+        .collect()
+}
+
+/// "Live": the realtime voice-and-screen model the keys reach.
+pub fn live_provider(has_key: impl Fn(&str) -> bool) -> Option<(&'static str, &'static str)> {
+    if has_key("GEMINI_API_KEY") {
+        Some(("gemini-live:gemini-live-1", "Gemini Live"))
+    } else if has_key("OPENAI_API_KEY") {
+        Some(("openai-realtime:gpt-realtime-2.1", "OpenAI Realtime"))
     } else {
         None
     }
@@ -540,7 +594,11 @@ pub fn thorough_provider(has_key: impl Fn(&str) -> bool) -> Option<(&'static str
 /// ("0.3.0"). Anything that is not three numbers is not newer.
 pub fn newer(remote: &str, local: &str) -> bool {
     let parse = |v: &str| -> Option<(u32, u32, u32)> {
-        let mut it = v.trim().trim_start_matches('v').split('.').map(|p| p.parse::<u32>().ok());
+        let mut it = v
+            .trim()
+            .trim_start_matches('v')
+            .split('.')
+            .map(|p| p.parse::<u32>().ok());
         Some((it.next()??, it.next()??, it.next()??))
     };
     matches!((parse(remote), parse(local)), (Some(r), Some(l)) if r > l)
@@ -1093,7 +1151,10 @@ mod tests {
     #[test]
     fn web_addresses_are_recognised() {
         assert_eq!(url("gehe zu wetter.com").as_deref(), Some("https://wetter.com"));
-        assert_eq!(url("Geh auf beispiel.de/shop!").as_deref(), Some("https://beispiel.de/shop"));
+        assert_eq!(
+            url("Geh auf beispiel.de/shop!").as_deref(),
+            Some("https://beispiel.de/shop")
+        );
         assert_eq!(url("wetter.com").as_deref(), Some("https://wetter.com"));
         assert_eq!(url("ruf heise.de auf").as_deref(), Some("https://heise.de"));
         assert_eq!(url("go to http://example.org").as_deref(), Some("http://example.org"));
@@ -1116,11 +1177,28 @@ mod tests {
     #[test]
     fn deepseek_comes_first_and_demo_last() {
         assert_eq!(provider(|_| false).0, "fake:demo");
-        assert_eq!(thorough_provider(|k| k == "OPENROUTER_API_KEY").unwrap().0, "openrouter:anthropic/claude-sonnet-5.5");
+        assert_eq!(
+            thorough_provider(|k| k == "OPENROUTER_API_KEY").unwrap().0,
+            "openrouter:anthropic/claude-sonnet-5.5"
+        );
         assert_eq!(thorough_provider(|k| k == "DEEPSEEK_API_KEY"), None);
+        assert_eq!(live_provider(|k| k == "GEMINI_API_KEY").unwrap().1, "Gemini Live");
+        assert_eq!(
+            live_provider(|k| k == "OPENAI_API_KEY").unwrap().0,
+            "openai-realtime:gpt-realtime-2.1"
+        );
+        assert_eq!(live_provider(|k| k == "ANTHROPIC_API_KEY"), None);
+        let tags = r#"{"models":[{"name":"llama3.2:3b","model":"x"},{"name": "qwen2.5vl:7b"}]}"#;
+        let names = ollama_names(tags);
+        assert_eq!(names, ["llama3.2:3b", "qwen2.5vl:7b"]);
+        assert_eq!(local_provider(&names).as_deref(), Some("ollama:qwen2.5vl:7b"));
+        assert_eq!(local_provider(&names[..1]), None);
         assert!(newer("v0.4.0", "0.3.0") && newer("v1.0.0", "0.9.9") && !newer("v0.3.0", "0.3.0"));
         assert!(!newer("v0.2.9", "0.3.0") && !newer("latest", "0.3.0"));
-        assert_eq!(tag_name(r#"{"url":"x","tag_name": "v0.4.0","name":"y"}"#).as_deref(), Some("v0.4.0"));
+        assert_eq!(
+            tag_name(r#"{"url":"x","tag_name": "v0.4.0","name":"y"}"#).as_deref(),
+            Some("v0.4.0")
+        );
         assert_eq!(provider(|k| k == "ANTHROPIC_API_KEY").0, "anthropic:claude-haiku-5-5");
         assert_eq!(provider(|_| true).0, "anthropic:claude-haiku-5-5");
         assert_eq!(

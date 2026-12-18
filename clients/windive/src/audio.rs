@@ -130,6 +130,12 @@ impl Recorder {
         self.last_data.elapsed() > Duration::from_secs(3)
     }
 
+    /// Everything recorded since the last call (Live mode streams it).
+    pub fn take(&mut self) -> Vec<u8> {
+        self.sound_at = None;
+        std::mem::take(&mut self.pcm)
+    }
+
     /// Stop and return everything recorded.
     pub fn finish(mut self) -> Vec<u8> {
         // SAFETY: reset marks every queued buffer done (partly filled ones
@@ -259,6 +265,7 @@ pub fn transcribe(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod mic_tests {
     /// Needs a microphone: cargo test -p windive mic -- --ignored

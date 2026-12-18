@@ -66,7 +66,9 @@ pub fn front_window() -> Option<HWND> {
     use windows::Win32::UI::WindowsAndMessaging::IsWindow;
     let last = HWND(LAST_FRONT.load(std::sync::atomic::Ordering::Relaxed) as *mut _);
     // SAFETY: plain window queries.
-    if !last.0.is_null() && unsafe { IsWindow(Some(last)).as_bool() && IsWindowVisible(last).as_bool() && !IsIconic(last).as_bool() } {
+    if !last.0.is_null()
+        && unsafe { IsWindow(Some(last)).as_bool() && IsWindowVisible(last).as_bool() && !IsIconic(last).as_bool() }
+    {
         return Some(last);
     }
     let me = std::process::id();
@@ -105,9 +107,15 @@ fn elements(uia: &IUIAutomation, window: HWND) -> Vec<(Control, IUIAutomationEle
     let mut out = Vec::new();
     // SAFETY: UIA calls on this thread's client; every result is checked.
     unsafe {
-        let Ok(root) = uia.ElementFromHandle(window) else { return out };
-        let Ok(win) = root.CurrentBoundingRectangle() else { return out };
-        let Ok(cache) = uia.CreateCacheRequest() else { return out };
+        let Ok(root) = uia.ElementFromHandle(window) else {
+            return out;
+        };
+        let Ok(win) = root.CurrentBoundingRectangle() else {
+            return out;
+        };
+        let Ok(cache) = uia.CreateCacheRequest() else {
+            return out;
+        };
         for id in [
             UIA_NamePropertyId,
             UIA_ControlTypePropertyId,
@@ -117,8 +125,12 @@ fn elements(uia: &IUIAutomation, window: HWND) -> Vec<(Control, IUIAutomationEle
         ] {
             let _ = cache.AddProperty(id);
         }
-        let Ok(cond) = uia.ControlViewCondition() else { return out };
-        let Ok(all) = root.FindAllBuildCache(TreeScope_Descendants, &cond, &cache) else { return out };
+        let Ok(cond) = uia.ControlViewCondition() else {
+            return out;
+        };
+        let Ok(all) = root.FindAllBuildCache(TreeScope_Descendants, &cond, &cache) else {
+            return out;
+        };
         let n = all.Length().unwrap_or(0).min(3000);
         for i in 0..n {
             let Ok(e) = all.GetElement(i) else { continue };
@@ -185,7 +197,10 @@ pub fn best(said: &str, names: &[(String, bool)]) -> Option<usize> {
             ("x schließen", "schließen"),
         ];
         let q = normalize(said);
-        SAID_FOR.iter().find(|(s, _)| *s == q).and_then(|(_, label)| best_exact(label, names))
+        SAID_FOR
+            .iter()
+            .find(|(s, _)| *s == q)
+            .and_then(|(_, label)| best_exact(label, names))
     })
 }
 
@@ -278,6 +293,7 @@ fn activate(e: &IUIAutomationElement, rect: [i32; 4]) -> bool {
     true
 }
 
+#[allow(clippy::enum_variant_names)]
 pub enum Found {
     /// Pressed (or pointed at) this control.
     Done(Control),
@@ -289,11 +305,17 @@ pub enum Found {
 /// "Klick auf `said`" in the window in front. `confirm` is asked first for
 /// a risky button; `only_point` draws instead of pressing.
 pub fn press(said: &str, only_point: bool, confirm: &dyn Fn(&str) -> bool) -> Found {
-    let Some(uia) = automation() else { return Found::NotFound };
-    let Some(window) = front_window() else { return Found::NotFound };
+    let Some(uia) = automation() else {
+        return Found::NotFound;
+    };
+    let Some(window) = front_window() else {
+        return Found::NotFound;
+    };
     let all = elements(&uia, window);
     let names: Vec<(String, bool)> = all.iter().map(|(c, _)| (c.name.clone(), c.enabled)).collect();
-    let Some(i) = best(said, &names) else { return Found::NotFound };
+    let Some(i) = best(said, &names) else {
+        return Found::NotFound;
+    };
     let (c, e) = &all[i];
     show(c, &c.name);
     if only_point {
@@ -347,7 +369,9 @@ pub fn press_number(n: usize, confirm: &dyn Fn(&str) -> bool) -> Found {
     let Some((window, list)) = NUMBERED.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
         return Found::NotFound;
     };
-    let Some(c) = n.checked_sub(1).and_then(|i| list.get(i)).cloned() else { return Found::NotFound };
+    let Some(c) = n.checked_sub(1).and_then(|i| list.get(i)).cloned() else {
+        return Found::NotFound;
+    };
     if risky(&c.name) && !confirm(&c.name) {
         return Found::Risky(c);
     }
@@ -355,7 +379,9 @@ pub fn press_number(n: usize, confirm: &dyn Fn(&str) -> bool) -> Found {
     // The same control in a fresh read (same place), pressed through UIA;
     // if the window changed, a click where the number was.
     let live = automation().and_then(|uia| {
-        elements(&uia, HWND(window as *mut _)).into_iter().find(|(d, _)| d.rect == c.rect && d.name == c.name)
+        elements(&uia, HWND(window as *mut _))
+            .into_iter()
+            .find(|(d, _)| d.rect == c.rect && d.name == c.name)
     });
     match live {
         Some((_, e)) => {
@@ -392,7 +418,7 @@ mod tests {
         assert_eq!(best("Mal", &names(&["Multiplizieren mit", "Minus"])), Some(0));
         assert_eq!(best("gleich", &names(&["Ist gleich", "Plus"])), Some(0));
         // Enabled wins among equals.
-        assert_eq!(best("ok", &vec![("OK".into(), false), ("OK".into(), true)]), Some(1));
+        assert_eq!(best("ok", &[("OK".into(), false), ("OK".into(), true)]), Some(1));
     }
 
     #[test]

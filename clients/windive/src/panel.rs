@@ -137,9 +137,16 @@ fn kind_of(line: &str) -> Kind {
         Kind::Fix
     } else if line.starts_with('⚠')
         || line.starts_with('✗')
-        || ["fehler", "ging nicht", "nicht gefunden", "wurde weder", "konnte nicht", "fehlgeschlagen"]
-            .iter()
-            .any(|w| l.contains(w))
+        || [
+            "fehler",
+            "ging nicht",
+            "nicht gefunden",
+            "wurde weder",
+            "konnte nicht",
+            "fehlgeschlagen",
+        ]
+        .iter()
+        .any(|w| l.contains(w))
     {
         Kind::Warn
     } else {
@@ -166,7 +173,11 @@ pub fn push(text: &str) {
             p.ended = None;
             p.steps.clear();
         } else {
-            p.steps.push(Step { text: t.to_string(), at: now, kind: kind_of(t) });
+            p.steps.push(Step {
+                text: t.to_string(),
+                at: now,
+                kind: kind_of(t),
+            });
             if p.steps.len() > 80 {
                 p.steps.remove(0);
             }
@@ -211,7 +222,12 @@ struct Layout {
 }
 
 fn rect(l: i32, t: i32, r: i32, b: i32) -> RECT {
-    RECT { left: l, top: t, right: r, bottom: b }
+    RECT {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    }
 }
 
 fn layout(w: i32, h: i32, following: bool) -> Layout {
@@ -227,7 +243,12 @@ fn layout(w: i32, h: i32, following: bool) -> Layout {
     let bar = following.then(|| rect(0, h - sc(38), w, h));
     let bottom = bar.map_or(h, |b| b.top) - sc(14);
     let card = rect(p, sc(224), w - p, bottom.max(sc(300)));
-    let stop = rect(card.right - sc(14) - sc(80), card.top + sc(11), card.right - sc(14), card.top + sc(37));
+    let stop = rect(
+        card.right - sc(14) - sc(80),
+        card.top + sc(11),
+        card.right - sc(14),
+        card.top + sc(37),
+    );
     Layout {
         close,
         settings,
@@ -381,7 +402,12 @@ impl Dc {
         unsafe {
             SelectObject(self.0, f.into());
             SetTextColor(self.0, color);
-            DrawTextW(self.0, &mut w, &mut r, flags | DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            DrawTextW(
+                self.0,
+                &mut w,
+                &mut r,
+                flags | DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+            );
         }
     }
 
@@ -446,7 +472,13 @@ fn draw(dc: &Dc, w: i32, h: i32, l: &Layout, v: &View) {
     unsafe {
         let _ = DrawIconEx(dc.0, p, sc(14), v.icon, sc(24), sc(24), 0, None, DI_NORMAL);
     }
-    dc.text("Windive", rect(p + sc(34), sc(10), w / 2, sc(42)), bold(16), TEXT, DT_LEFT);
+    dc.text(
+        "Windive",
+        rect(p + sc(34), sc(10), w / 2, sc(42)),
+        bold(16),
+        TEXT,
+        DT_LEFT,
+    );
     let (label, dot, bg, fg) = if v.listening {
         ("Hört zu", CORAL, CORAL_DARK, CORAL)
     } else if v.busy {
@@ -460,14 +492,26 @@ fn draw(dc: &Dc, w: i32, h: i32, l: &Layout, v: &View) {
     let pill = rect(l.settings.left - sc(8) - pw, sc(14), l.settings.left - sc(8), sc(38));
     dc.round(pill, 12, bg, None);
     dc.dot(pill.left + sc(12), (pill.top + pill.bottom) / 2, 3, dot);
-    dc.text(label, rect(pill.left + sc(21), pill.top, pill.right, pill.bottom), ui(12), fg, DT_LEFT);
+    dc.text(
+        label,
+        rect(pill.left + sc(21), pill.top, pill.right, pill.bottom),
+        ui(12),
+        fg,
+        DT_LEFT,
+    );
     dc.text(G_SETTINGS, l.settings, glyphs(15), MUTED, DT_CENTER);
     dc.text(G_CLOSE, l.close, glyphs(12), MUTED, DT_CENTER);
 
     // Input: mic ring, the field (a real control on top), the shortcut chip.
     dc.round(l.input, 12, FIELD, Some(FIELD_LINE));
     dc.ring(l.mic, 2, if v.listening { CORAL } else { TEAL_RING });
-    dc.text(G_MIC, l.mic, glyphs(15), if v.listening { CORAL } else { TEAL }, DT_CENTER);
+    dc.text(
+        G_MIC,
+        l.mic,
+        glyphs(15),
+        if v.listening { CORAL } else { TEAL },
+        DT_CENTER,
+    );
     let chip_text = v.hotkey.replace("Leertaste", "Leer");
     let cw = dc.width(&chip_text, mono(11)) + sc(14);
     let chip = rect(l.chip.right - cw, l.chip.top, l.chip.right, l.chip.bottom);
@@ -513,7 +557,13 @@ fn draw(dc: &Dc, w: i32, h: i32, l: &Layout, v: &View) {
 
     // The task card.
     let p_ = panel();
-    dc.text(if v.busy { "Jetzt" } else { "Zuletzt" }, l.label, ui(12), FAINT, DT_LEFT);
+    dc.text(
+        if v.busy { "Jetzt" } else { "Zuletzt" },
+        l.label,
+        ui(12),
+        FAINT,
+        DT_LEFT,
+    );
     dc.round(l.card, 12, CARD, Some(LINE));
     let c = l.card;
     let head = rect(c.left + sc(14), c.top + sc(10), l.stop.left - sc(52), c.top + sc(38));
@@ -529,12 +579,35 @@ fn draw(dc: &Dc, w: i32, h: i32, l: &Layout, v: &View) {
     if v.busy {
         dc.round(l.stop, 13, RED_DARK, None);
         let cy = (l.stop.top + l.stop.bottom) / 2;
-        dc.round(rect(l.stop.left + sc(12), cy - sc(4), l.stop.left + sc(20), cy + sc(4)), 2, RED_DOT, None);
-        dc.text("Stopp", rect(l.stop.left + sc(26), l.stop.top, l.stop.right, l.stop.bottom), bold(12), RED, DT_LEFT);
+        dc.round(
+            rect(l.stop.left + sc(12), cy - sc(4), l.stop.left + sc(20), cy + sc(4)),
+            2,
+            RED_DOT,
+            None,
+        );
+        dc.text(
+            "Stopp",
+            rect(l.stop.left + sc(26), l.stop.top, l.stop.right, l.stop.bottom),
+            bold(12),
+            RED,
+            DT_LEFT,
+        );
     } else {
         dc.round(l.stop, 13, FIELD, None);
-        dc.text(G_LOG, rect(l.stop.left + sc(10), l.stop.top, l.stop.left + sc(26), l.stop.bottom), glyphs(12), MUTED, DT_CENTER);
-        dc.text("Verlauf", rect(l.stop.left + sc(30), l.stop.top, l.stop.right, l.stop.bottom), ui(12), MUTED, DT_LEFT);
+        dc.text(
+            G_LOG,
+            rect(l.stop.left + sc(10), l.stop.top, l.stop.left + sc(26), l.stop.bottom),
+            glyphs(12),
+            MUTED,
+            DT_CENTER,
+        );
+        dc.text(
+            "Verlauf",
+            rect(l.stop.left + sc(30), l.stop.top, l.stop.right, l.stop.bottom),
+            ui(12),
+            MUTED,
+            DT_LEFT,
+        );
     }
 
     let row = sc(26);
@@ -547,7 +620,13 @@ fn draw(dc: &Dc, w: i32, h: i32, l: &Layout, v: &View) {
         } else {
             "Sag dein Codewort, halte die rechte Strg-Taste oder tippe oben."
         };
-        dc.text(hint, rect(c.left + sc(14), top, c.right - sc(14), top + row), ui(13), FAINT, DT_LEFT);
+        dc.text(
+            hint,
+            rect(c.left + sc(14), top, c.right - sc(14), top + row),
+            ui(13),
+            FAINT,
+            DT_LEFT,
+        );
     }
     let from = steps.len().saturating_sub(fit);
     for (n, (i, s)) in steps.iter().enumerate().skip(from).enumerate() {
@@ -572,7 +651,13 @@ fn draw(dc: &Dc, w: i32, h: i32, l: &Layout, v: &View) {
             (Kind::Plain, false) => dc.text(G_CHECK, icon, glyphs(12), TEAL, DT_CENTER),
         }
         let f = if running { bold(13) } else { ui(13) };
-        dc.text(&s.text, rect(c.left + sc(42), y, c.right - sc(66), y + row), f, text_color, DT_LEFT);
+        dc.text(
+            &s.text,
+            rect(c.left + sc(42), y, c.right - sc(66), y + row),
+            f,
+            text_color,
+            DT_LEFT,
+        );
         let time = if running {
             Some(("läuft".to_string(), TEAL))
         } else {
@@ -580,16 +665,40 @@ fn draw(dc: &Dc, w: i32, h: i32, l: &Layout, v: &View) {
             next.map(|t| (secs(t - s.at), FAINT))
         };
         if let Some((t, col)) = time {
-            dc.text(&t, rect(c.right - sc(66), y, c.right - sc(14), y + row), mono(11), col, DT_RIGHT);
+            dc.text(
+                &t,
+                rect(c.right - sc(66), y, c.right - sc(14), y + row),
+                mono(11),
+                col,
+                DT_RIGHT,
+            );
         }
     }
     drop(p_);
 
     if let Some(bar) = l.bar {
         dc.fill(bar, TEAL_BAR);
-        dc.text(G_CHAT, rect(p, bar.top, p + sc(20), bar.bottom), glyphs(13), TEAL_TEXT, DT_LEFT);
-        dc.text("Gespräch offen · einfach weitersprechen", rect(p + sc(26), bar.top, w - p, bar.bottom), ui(12), TEAL_TEXT, DT_LEFT);
-        dc.text("„Danke“ beendet", rect(p, bar.top, w - p, bar.bottom), ui(12), TEAL, DT_RIGHT);
+        dc.text(
+            G_CHAT,
+            rect(p, bar.top, p + sc(20), bar.bottom),
+            glyphs(13),
+            TEAL_TEXT,
+            DT_LEFT,
+        );
+        dc.text(
+            "Gespräch offen · einfach weitersprechen",
+            rect(p + sc(26), bar.top, w - p, bar.bottom),
+            ui(12),
+            TEAL_TEXT,
+            DT_LEFT,
+        );
+        dc.text(
+            "„Danke“ beendet",
+            rect(p, bar.top, w - p, bar.bottom),
+            ui(12),
+            TEAL,
+            DT_RIGHT,
+        );
     }
 }
 
@@ -600,7 +709,9 @@ mod tests {
     #[test]
     fn a_task_line_starts_a_card_and_the_rest_are_its_steps() {
         push("\r\n> schreib Anna eine Mail");
-        push("Outlook geöffnet\r\nverstehe die Korrektur …\r\n„Rechner“ wurde weder als Programm noch im Startmenü gefunden");
+        push(
+            "Outlook geöffnet\r\nverstehe die Korrektur …\r\n„Rechner“ wurde weder als Programm noch im Startmenü gefunden",
+        );
         let p = panel();
         assert_eq!(p.title.as_deref(), Some("schreib Anna eine Mail"));
         let kinds: Vec<Kind> = p.steps.iter().map(|s| s.kind).collect();

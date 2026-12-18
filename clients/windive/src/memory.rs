@@ -278,10 +278,7 @@ mod tests {
             Some("ich Edge nutze")
         );
         assert_eq!(stated_preference("Ich nutze Edge").as_deref(), Some("Ich nutze Edge"));
-        assert_eq!(
-            stated_preference("nenn mich Alex").as_deref(),
-            Some("nenn mich Alex")
-        );
+        assert_eq!(stated_preference("nenn mich Alex").as_deref(), Some("nenn mich Alex"));
         assert_eq!(
             stated_preference("remember that I use Arc").as_deref(),
             Some("I use Arc")

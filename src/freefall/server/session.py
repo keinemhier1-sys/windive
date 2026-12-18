@@ -813,6 +813,10 @@ class Session:
                 text = d.get("text")
                 if not isinstance(text, str) or not text.strip() or len(text) > MAX_STEER_CHARS:
                     raise ValueError("invalid steer text")
+                if self.live is not None:
+                    # Live mode: typed words go to the live model, as if said.
+                    await self.live.backend.send_text(text.strip())
+                    return
                 if self.planning is None:
                     await self.emit("error", code="no_task", message="No task is running")
                     return

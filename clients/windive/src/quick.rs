@@ -17,18 +17,31 @@ pub enum Quick {
     Minimize,
     Maximize,
     /// A timer or reminder: after this long, say `what`.
-    Remind { after: Duration, what: String },
+    Remind {
+        after: Duration,
+        what: String,
+    },
     /// "um 15 Uhr": at this hour and minute today (tomorrow if past).
-    RemindAt { hour: u32, minute: u32, what: String },
+    RemindAt {
+        hour: u32,
+        minute: u32,
+        what: String,
+    },
     ReadSelection,
     Again,
     DictateOn,
     DictateOff,
     /// "Was ist 12 mal 7": the sum as said and its result.
-    Calc { said: String, result: f64 },
+    Calc {
+        said: String,
+        result: f64,
+    },
     /// "Wie wird das Wetter (in Bremen)?"
     Weather(Option<String>),
-    ListAdd { list: String, items: Vec<String> },
+    ListAdd {
+        list: String,
+        items: Vec<String>,
+    },
     ListRead(String),
     ListClear(String),
     Screenshot,
@@ -51,7 +64,13 @@ fn norm_keep(text: &str) -> String {
     let t: String = text
         .to_lowercase()
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == ' ' || c == ':' { c } else { ' ' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == ':' {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect();
     let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
     // Politeness and the address around the command.
@@ -103,7 +122,9 @@ fn number(w: &str) -> Option<u64> {
     if w == "halbe" {
         return None;
     }
-    w.parse().ok().or_else(|| NUMBERS.iter().find(|(n, _)| *n == w).map(|(_, v)| *v))
+    w.parse()
+        .ok()
+        .or_else(|| NUMBERS.iter().find(|(n, _)| *n == w).map(|(_, v)| *v))
 }
 
 /// "10 minuten", "eine stunde", "30 sekunden", "anderthalb stunden",
@@ -150,7 +171,13 @@ fn reminder_text(rest: &[&str]) -> String {
 fn as_said(text: &str, what: &str) -> String {
     let words: Vec<String> = text
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == ' ' || c == ':' { c } else { ' ' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == ':' {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect::<String>()
         .split_whitespace()
         .map(str::to_string)
@@ -170,9 +197,19 @@ fn as_said(text: &str, what: &str) -> String {
 pub fn parse(text: &str) -> Option<Quick> {
     let q = parse_words(text)?;
     Some(match q {
-        Quick::Remind { after, what } => Quick::Remind { after, what: own_words(text, &what) },
-        Quick::RemindAt { hour, minute, what } => Quick::RemindAt { hour, minute, what: own_words(text, &what) },
-        Quick::ListAdd { list, items } => Quick::ListAdd { list, items: items.iter().map(|i| as_said(text, i)).collect() },
+        Quick::Remind { after, what } => Quick::Remind {
+            after,
+            what: own_words(text, &what),
+        },
+        Quick::RemindAt { hour, minute, what } => Quick::RemindAt {
+            hour,
+            minute,
+            what: own_words(text, &what),
+        },
+        Quick::ListAdd { list, items } => Quick::ListAdd {
+            list,
+            items: items.iter().map(|i| as_said(text, i)).collect(),
+        },
         Quick::Weather(Some(p)) => Quick::Weather(Some(as_said(text, &p))),
         Quick::Press(p) => Quick::Press(as_said(text, &p)),
         Quick::PointAt(p) => Quick::PointAt(as_said(text, &p)),
@@ -202,16 +239,38 @@ fn parse_words(text: &str) -> Option<Quick> {
     }
     if any(
         t,
-        &["screenshot", "bildschirmfoto", "einen screenshot", "ein bildschirmfoto", "screenshot machen", "bildschirm fotografieren"],
+        &[
+            "screenshot",
+            "bildschirmfoto",
+            "einen screenshot",
+            "ein bildschirmfoto",
+            "screenshot machen",
+            "bildschirm fotografieren",
+        ],
     ) {
         return Some(Screenshot);
     }
-    if any(t, &["sperre den bildschirm", "bildschirm sperren", "pc sperren", "computer sperren", "sperre den pc", "sperre den computer"]) {
+    if any(
+        t,
+        &[
+            "sperre den bildschirm",
+            "bildschirm sperren",
+            "pc sperren",
+            "computer sperren",
+            "sperre den pc",
+            "sperre den computer",
+        ],
+    ) {
         return Some(Lock);
     }
-    if let Some(rest) = ["lautstärke auf ", "stell die lautstärke auf ", "setz die lautstärke auf ", "lautstärke "]
-        .iter()
-        .find_map(|p| t.strip_prefix(p))
+    if let Some(rest) = [
+        "lautstärke auf ",
+        "stell die lautstärke auf ",
+        "setz die lautstärke auf ",
+        "lautstärke ",
+    ]
+    .iter()
+    .find_map(|p| t.strip_prefix(p))
     {
         let rest = rest.trim_end_matches(" prozent").trim_end_matches(" %");
         if let Some(n) = number(rest).filter(|n| *n <= 100) {
@@ -242,35 +301,80 @@ fn parse_words(text: &str) -> Option<Quick> {
     }
     if any(
         t,
-        &["nächster titel", "nächstes lied", "nächster song", "nächster track", "nächstes video", "titel weiter"],
+        &[
+            "nächster titel",
+            "nächstes lied",
+            "nächster song",
+            "nächster track",
+            "nächstes video",
+            "titel weiter",
+        ],
     ) {
         return Some(NextTrack);
     }
     if any(
         t,
-        &["vorheriger titel", "voriger titel", "letzter titel", "vorheriges lied", "letztes lied", "titel zurück"],
+        &[
+            "vorheriger titel",
+            "voriger titel",
+            "letzter titel",
+            "vorheriges lied",
+            "letztes lied",
+            "titel zurück",
+        ],
     ) {
         return Some(PrevTrack);
     }
-    if any(t, &["ton aus", "stumm", "stummschalten", "ton an", "laut schalten", "stummschaltung aufheben"]) {
+    if any(
+        t,
+        &[
+            "ton aus",
+            "stumm",
+            "stummschalten",
+            "ton an",
+            "laut schalten",
+            "stummschaltung aufheben",
+        ],
+    ) {
         return Some(Mute);
     }
-    if any(t, &["lauter", "etwas lauter", "viel lauter", "mach lauter", "ton lauter"]) {
+    if any(
+        t,
+        &["lauter", "etwas lauter", "viel lauter", "mach lauter", "ton lauter"],
+    ) {
         return Some(Volume(if t.starts_with("viel") { 10 } else { 5 }));
     }
-    if any(t, &["leiser", "etwas leiser", "viel leiser", "mach leiser", "ton leiser"]) {
+    if any(
+        t,
+        &["leiser", "etwas leiser", "viel leiser", "mach leiser", "ton leiser"],
+    ) {
         return Some(Volume(if t.starts_with("viel") { -10 } else { -5 }));
     }
     if any(
         t,
-        &["zeig den desktop", "zeige den desktop", "desktop zeigen", "alles minimieren", "alle fenster minimieren", "zum desktop"],
+        &[
+            "zeig den desktop",
+            "zeige den desktop",
+            "desktop zeigen",
+            "alles minimieren",
+            "alle fenster minimieren",
+            "zum desktop",
+        ],
     ) {
         return Some(Desktop);
     }
     if any(t, &["fenster minimieren", "minimiere das fenster", "minimieren"]) {
         return Some(Minimize);
     }
-    if any(t, &["fenster maximieren", "maximiere das fenster", "maximieren", "vollbild fenster"]) {
+    if any(
+        t,
+        &[
+            "fenster maximieren",
+            "maximiere das fenster",
+            "maximieren",
+            "vollbild fenster",
+        ],
+    ) {
         return Some(Maximize);
     }
     if any(
@@ -288,12 +392,30 @@ fn parse_words(text: &str) -> Option<Quick> {
     ) {
         return Some(ReadSelection);
     }
-    if any(t, &["nochmal", "noch mal", "noch einmal", "wiederhole das", "das gleiche nochmal", "mach das nochmal"]) {
+    if any(
+        t,
+        &[
+            "nochmal",
+            "noch mal",
+            "noch einmal",
+            "wiederhole das",
+            "das gleiche nochmal",
+            "mach das nochmal",
+        ],
+    ) {
         return Some(Again);
     }
     if any(
         t,
-        &["diktat", "diktieren", "diktiermodus", "schreib mit", "schreib alles mit", "diktat starten", "diktat an"],
+        &[
+            "diktat",
+            "diktieren",
+            "diktiermodus",
+            "schreib mit",
+            "schreib alles mit",
+            "diktat starten",
+            "diktat an",
+        ],
     ) {
         return Some(DictateOn);
     }
@@ -304,7 +426,10 @@ fn parse_words(text: &str) -> Option<Quick> {
     let words: Vec<&str> = t.split(' ').collect();
     // "timer (auf|für) 10 minuten", "stell einen timer auf 5 minuten",
     // "wecker in 20 minuten"
-    if let Some(i) = words.iter().position(|w| *w == "timer" || *w == "wecker" || *w == "kurzzeitwecker") {
+    if let Some(i) = words
+        .iter()
+        .position(|w| *w == "timer" || *w == "wecker" || *w == "kurzzeitwecker")
+    {
         let mut rest = &words[i + 1..];
         while let [w, tail @ ..] = rest
             && ["auf", "für", "in", "von", "stellen"].contains(w)
@@ -312,7 +437,10 @@ fn parse_words(text: &str) -> Option<Quick> {
             rest = tail;
         }
         if let Some((after, _)) = duration(rest) {
-            return Some(Remind { after, what: "Der Timer ist abgelaufen.".into() });
+            return Some(Remind {
+                after,
+                what: "Der Timer ist abgelaufen.".into(),
+            });
         }
     }
     // "erinnere mich in 20 minuten an die wäsche", "erinnere mich um 15 uhr an X"
@@ -327,12 +455,19 @@ fn parse_words(text: &str) -> Option<Quick> {
             ["in", tail @ ..] => {
                 let (after, n) = duration(tail)?;
                 let what = reminder_text(&tail[n..]);
-                return Some(Remind { after, what: remind_line(&what) });
+                return Some(Remind {
+                    after,
+                    what: remind_line(&what),
+                });
             }
             ["um", time, tail @ ..] => {
                 let (hour, minute, used) = clock(time, tail)?;
                 let what = reminder_text(&tail[used..]);
-                return Some(RemindAt { hour, minute, what: remind_line(&what) });
+                return Some(RemindAt {
+                    hour,
+                    minute,
+                    what: remind_line(&what),
+                });
             }
             _ => {}
         }
@@ -366,18 +501,64 @@ fn clock(time: &str, tail: &[&str]) -> Option<(u32, u32, usize)> {
 
 /// "klick auf den speichern knopf", "drück ok", "klick 3", "nummern zeigen"
 fn press(t: &str) -> Option<Quick> {
-    if any(t, &["nummern zeigen", "zeig nummern", "zeige nummern", "zeig die nummern", "zeige die nummern", "nummern", "nummern an", "show numbers"]) {
+    if any(
+        t,
+        &[
+            "nummern zeigen",
+            "zeig nummern",
+            "zeige nummern",
+            "zeig die nummern",
+            "zeige die nummern",
+            "nummern",
+            "nummern an",
+            "show numbers",
+        ],
+    ) {
         return Some(Quick::ShowNumbers);
     }
-    if any(t, &["nummern aus", "nummern weg", "keine nummern", "nummern ausblenden", "hide numbers"]) {
+    if any(
+        t,
+        &[
+            "nummern aus",
+            "nummern weg",
+            "keine nummern",
+            "nummern ausblenden",
+            "hide numbers",
+        ],
+    ) {
         return Some(Quick::HideNumbers);
     }
     const CLICK: &[&str] = &[
-        "klick mal auf ", "klicke mal auf ", "drück mal auf ", "drück mal ", "drücke mal ",
-        "klick auf ", "klicke auf ", "klick ", "klicke ", "drück auf ", "drücke auf ", "drück ", "drücke ",
-        "tippe auf ", "tipp auf ", "nummer ", "click on ", "click ", "press ", "wähle ", "klicken auf ",
+        "klick mal auf ",
+        "klicke mal auf ",
+        "drück mal auf ",
+        "drück mal ",
+        "drücke mal ",
+        "klick auf ",
+        "klicke auf ",
+        "klick ",
+        "klicke ",
+        "drück auf ",
+        "drücke auf ",
+        "drück ",
+        "drücke ",
+        "tippe auf ",
+        "tipp auf ",
+        "nummer ",
+        "click on ",
+        "click ",
+        "press ",
+        "wähle ",
+        "klicken auf ",
     ];
-    const POINT: [&str; 6] = ["zeig auf ", "zeige auf ", "wo ist ", "wo ist der ", "wo ist die ", "point to "];
+    const POINT: [&str; 6] = [
+        "zeig auf ",
+        "zeige auf ",
+        "wo ist ",
+        "wo ist der ",
+        "wo ist die ",
+        "point to ",
+    ];
     let (rest, point) = if let Some(r) = POINT.iter().find_map(|p| t.strip_prefix(p)) {
         (r, true)
     } else {
@@ -387,7 +568,15 @@ fn press(t: &str) -> Option<Quick> {
     for a in ["den ", "die ", "das ", "dem ", "der ", "auf ", "the "] {
         r = r.strip_prefix(a).unwrap_or(r);
     }
-    for s in [" knopf", " button", " schaltfläche", " taste", " link", " feld", " reiter"] {
+    for s in [
+        " knopf",
+        " button",
+        " schaltfläche",
+        " taste",
+        " link",
+        " feld",
+        " reiter",
+    ] {
         r = r.strip_suffix(s).unwrap_or(r);
     }
     if let Ok(n) = r.parse::<usize>() {
@@ -398,7 +587,11 @@ fn press(t: &str) -> Option<Quick> {
     if r.is_empty() || r.split(' ').count() > 4 || r.contains(" und ") {
         return None;
     }
-    Some(if point { Quick::PointAt(r.to_string()) } else { Quick::Press(r.to_string()) })
+    Some(if point {
+        Quick::PointAt(r.to_string())
+    } else {
+        Quick::Press(r.to_string())
+    })
 }
 
 const LISTS: [(&str, &str); 6] = [
@@ -423,10 +616,28 @@ fn list(t: &str) -> Option<Quick> {
         return Some(Quick::ListClear(name));
     }
     let mut what = before;
-    for lead in ["setz ", "setze ", "schreib ", "schreibe ", "pack ", "füge ", "trag ", "nimm "] {
+    for lead in [
+        "setz ",
+        "setze ",
+        "schreib ",
+        "schreibe ",
+        "pack ",
+        "füge ",
+        "trag ",
+        "nimm ",
+    ] {
         what = what.strip_prefix(lead).unwrap_or(what);
     }
-    for tail in [" auf die", " auf meine", " zur", " zu der", " zu meiner", " in die", " auf den", " auf"] {
+    for tail in [
+        " auf die",
+        " auf meine",
+        " zur",
+        " zu der",
+        " zu meiner",
+        " in die",
+        " auf den",
+        " auf",
+    ] {
         what = what.strip_suffix(tail).unwrap_or(what);
     }
     let items: Vec<String> = what
@@ -443,7 +654,14 @@ fn weather(t: &str) -> Option<Quick> {
     if !t.contains("wetter") || t.split(' ').count() > 8 {
         return None;
     }
-    let lead = ["wie wird das wetter", "wie ist das wetter", "wetter", "wie wird das wetter heute", "wie ist das wetter heute", "das wetter"];
+    let lead = [
+        "wie wird das wetter",
+        "wie ist das wetter",
+        "wetter",
+        "wie wird das wetter heute",
+        "wie ist das wetter heute",
+        "das wetter",
+    ];
     if any(t, &lead) {
         return Some(Quick::Weather(None));
     }
@@ -590,7 +808,9 @@ pub fn calc(text: &str) -> Option<(String, f64)> {
     let t = t.trim_end_matches(['?', '!', '.']).trim();
     let rest = CALC_LEAD.iter().find_map(|l| t.strip_prefix(l)).unwrap_or(t);
     let toks = tokens(rest)?;
-    if !toks.iter().any(|k| matches!(k, Tok::Op(_) | Tok::Root)) || !matches!(toks.first(), Some(Tok::Num(_) | Tok::Root | Tok::Open | Tok::Op('-'))) {
+    if !toks.iter().any(|k| matches!(k, Tok::Op(_) | Tok::Root))
+        || !matches!(toks.first(), Some(Tok::Num(_) | Tok::Root | Tok::Open | Tok::Op('-')))
+    {
         return None;
     }
     let mut p = P { t: toks, i: 0 };
@@ -612,7 +832,11 @@ pub fn german_number(v: f64) -> String {
         }
         grouped.push(c);
     }
-    if frac.is_empty() { format!("{sign}{grouped}") } else { format!("{sign}{grouped},{frac}") }
+    if frac.is_empty() {
+        format!("{sign}{grouped}")
+    } else {
+        format!("{sign}{grouped},{frac}")
+    }
 }
 
 pub fn is_dictate_off(t: &str) -> bool {
@@ -649,7 +873,11 @@ pub fn dictation(text: &str) -> String {
         out = out.replace(said, put);
     }
     // "Absatz." after the break: the recognizer adds a full stop to it.
-    out = out.replace("\n\n. ", "\n\n").replace("\n\n, ", "\n\n").replace("\n. ", "\n").replace("\n, ", "\n");
+    out = out
+        .replace("\n\n. ", "\n\n")
+        .replace("\n\n, ", "\n\n")
+        .replace("\n. ", "\n")
+        .replace("\n, ", "\n");
     out = out.replace(" \n", "\n").replace("\n ", "\n");
     out
 }
@@ -677,27 +905,47 @@ mod tests {
     fn timers_and_reminders() {
         assert_eq!(
             parse("Stell einen Timer auf 10 Minuten"),
-            Some(Remind { after: Duration::from_secs(600), what: "Der Timer ist abgelaufen.".into() })
+            Some(Remind {
+                after: Duration::from_secs(600),
+                what: "Der Timer ist abgelaufen.".into()
+            })
         );
         assert_eq!(
             parse("Timer fünf Minuten"),
-            Some(Remind { after: Duration::from_secs(300), what: "Der Timer ist abgelaufen.".into() })
+            Some(Remind {
+                after: Duration::from_secs(300),
+                what: "Der Timer ist abgelaufen.".into()
+            })
         );
         assert_eq!(
             parse("Erinnere mich in 20 Minuten an die Wäsche"),
-            Some(Remind { after: Duration::from_secs(1200), what: "Erinnerung: die Wäsche".into() })
+            Some(Remind {
+                after: Duration::from_secs(1200),
+                what: "Erinnerung: die Wäsche".into()
+            })
         );
         assert_eq!(
             parse("Erinnere mich in einer halben Stunde, dass ich Anna anrufe"),
-            Some(Remind { after: Duration::from_secs(1800), what: "Erinnerung: ich Anna anrufe".into() })
+            Some(Remind {
+                after: Duration::from_secs(1800),
+                what: "Erinnerung: ich Anna anrufe".into()
+            })
         );
         assert_eq!(
             parse("Erinnere mich um 15 Uhr an den Termin"),
-            Some(RemindAt { hour: 15, minute: 0, what: "Erinnerung: den Termin".into() })
+            Some(RemindAt {
+                hour: 15,
+                minute: 0,
+                what: "Erinnerung: den Termin".into()
+            })
         );
         assert_eq!(
             parse("erinnere mich um 9:30 an Tabletten"),
-            Some(RemindAt { hour: 9, minute: 30, what: "Erinnerung: Tabletten".into() })
+            Some(RemindAt {
+                hour: 9,
+                minute: 30,
+                what: "Erinnerung: Tabletten".into()
+            })
         );
         assert_eq!(parse("Erinnere mich irgendwann"), None);
     }
@@ -725,18 +973,33 @@ mod tests {
     #[test]
     fn weather_lists_and_more() {
         assert_eq!(parse("Wie wird das Wetter?"), Some(Weather(None)));
-        assert_eq!(parse("Wie ist das Wetter in Bremen"), Some(Weather(Some("Bremen".into()))));
+        assert_eq!(
+            parse("Wie ist das Wetter in Bremen"),
+            Some(Weather(Some("Bremen".into())))
+        );
         assert_eq!(parse("Öffne die Wetter-App und suche Bremen"), None);
         assert_eq!(
             parse("Setz Milch und Eier auf die Einkaufsliste"),
-            Some(ListAdd { list: "Einkaufsliste".into(), items: vec!["Milch".into(), "Eier".into()] })
+            Some(ListAdd {
+                list: "Einkaufsliste".into(),
+                items: vec!["Milch".into(), "Eier".into()]
+            })
         );
-        assert_eq!(parse("Was steht auf der Einkaufsliste?"), Some(ListRead("Einkaufsliste".into())));
+        assert_eq!(
+            parse("Was steht auf der Einkaufsliste?"),
+            Some(ListRead("Einkaufsliste".into()))
+        );
         assert_eq!(parse("Einkaufsliste"), Some(ListRead("Einkaufsliste".into())));
-        assert_eq!(parse("Lösche die Einkaufsliste"), Some(ListClear("Einkaufsliste".into())));
+        assert_eq!(
+            parse("Lösche die Einkaufsliste"),
+            Some(ListClear("Einkaufsliste".into()))
+        );
         assert_eq!(
             parse("schreib Zahnarzt anrufen auf die To-do-Liste"),
-            Some(ListAdd { list: "Aufgabenliste".into(), items: vec!["Zahnarzt anrufen".into()] })
+            Some(ListAdd {
+                list: "Aufgabenliste".into(),
+                items: vec!["Zahnarzt anrufen".into()]
+            })
         );
         assert_eq!(parse("Mach einen Screenshot"), Some(Screenshot));
         assert_eq!(parse("Sperre den Bildschirm"), Some(Lock));

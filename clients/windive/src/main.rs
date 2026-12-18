@@ -30,10 +30,10 @@ mod install;
 #[cfg(windows)]
 mod nav;
 #[cfg(windows)]
+mod panel;
+#[cfg(windows)]
 mod press;
 mod quick;
-#[cfg(windows)]
-mod panel;
 #[cfg(windows)]
 mod setup;
 #[cfg(windows)]
@@ -44,6 +44,8 @@ mod speak;
 mod ui;
 #[cfg(windows)]
 mod vault;
+#[cfg(windows)]
+mod voice;
 #[cfg(windows)]
 mod wake;
 

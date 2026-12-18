@@ -81,6 +81,17 @@ The interface is in German for now. English labels are welcome as a contribution
 | "Show numbers" → "click 12" | numbers every control on screen; pick one by number |
 | "Any new mail?" | reads out sender and subject of the unread mails |
 
+## AI mode: pick one of four
+
+In the tray menu under "KI-Modus":
+
+| Mode | What it does |
+|---|---|
+| Fast | Claude Haiku (or the first model a key reaches). Default, cheap |
+| Thorough | Claude Sonnet: fewer wrong clicks, costs more |
+| Local | a vision model in [Ollama](https://ollama.com) on this PC, e.g. `ollama pull qwen2.5vl:7b`. Screen and planning never leave the PC, no costs |
+| Live | an always-on conversation with Gemini Live or OpenAI Realtime that watches the screen and answers while you talk. The talk key or the mic button starts and ends it, so does Esc twice |
+
 ## Build from source
 
 ```powershell

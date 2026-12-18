@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::Args;
+use freefall_client_core::runner::{Args, Steer, steer};
 use freefall_windows::brain::{self, StartedBrain};
 use freefall_windows::win::{self, apps};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -112,7 +112,8 @@ const ID_SPEAK: usize = 26;
 const ID_CONVERSATION: usize = 27;
 const ID_KEYWORD: usize = 28;
 const ID_DUCK: usize = 29;
-const ID_THOROUGH: usize = 30;
+/// "KI-Modus": ID_AI + index into settings::Ai::ALL.
+const ID_AI: usize = 40;
 const ID_UPDATES: usize = 31;
 const ID_INSTALL_UPDATE: usize = 32;
 /// A newer release on GitHub ("v0.4.0"), found at start.
@@ -647,21 +648,54 @@ fn start_brain_after(main: HWND, stopped: bool) {
     let keys: Vec<(&'static str, String)> = task::KEY_VARS.iter().filter_map(|k| key(k).map(|v| (*k, v))).collect();
     *KEYS.lock().unwrap_or_else(|e| e.into_inner()) = keys.clone();
     let has = |k: &str| keys.iter().any(|(n, _)| *n == k);
-    let (spec, label) = settings::thorough_on()
-        .then(|| task::thorough_provider(has))
-        .flatten()
-        .unwrap_or_else(|| task::provider(has));
-    let (decider, decider_label) = task::decider(has);
-    let fallback = task::fallback(spec, has);
-    state().model = match decider_label {
-        Some(d) => format!("{label} + {d}"),
-        None => label.to_string(),
+    let ai = settings::ai();
+    let owned = |(s, l): (&str, &str)| (s.to_string(), l.to_string());
+    let mut note = None;
+    let local = if ai == settings::Ai::Local {
+        let found = task::local_provider(&ollama_models());
+        if found.is_none() {
+            note = Some(format!(
+                "Lokal: Ollama mit einem Bildmodell fehlt. ollama.com installieren, dann „ollama pull {}“. Bis dahin: Schnell.",
+                task::LOCAL_SUGGESTION
+            ));
+        }
+        found
+    } else {
+        None
     };
+    let is_local = local.is_some();
+    let (spec, label) = match (ai, local) {
+        (_, Some(spec)) => {
+            let label = format!("Lokal: {} (nichts verlässt den PC)", spec.trim_start_matches("ollama:"));
+            (spec, label)
+        }
+        (settings::Ai::Thorough, None) => owned(task::thorough_provider(has).unwrap_or_else(|| task::provider(has))),
+        _ => owned(task::provider(has)),
+    };
+    // Local: no key reaches the brain, so nothing it does can go online.
+    let keys: Vec<(&'static str, String)> = if is_local { Vec::new() } else { keys.clone() };
+    let (decider, decider_label) = if is_local { ("local", None) } else { task::decider(has) };
+    let fallback = if is_local { None } else { task::fallback(&spec, has) };
+    let live = (ai == settings::Ai::Live).then(|| task::live_provider(has)).flatten();
+    if ai == settings::Ai::Live && live.is_none() {
+        note = Some("Live braucht einen Gemini- oder OpenAI-Schlüssel (Einrichtung …). Bis dahin: Schnell.".into());
+    }
+    let mut model = match decider_label {
+        Some(d) => format!("{label} + {d}"),
+        None => label.clone(),
+    };
+    if let Some((_, l)) = live {
+        model = format!("{model} · Live: {l}");
+    }
+    state().model = model;
+    if let Some(n) = note {
+        append(&n);
+    }
     let main_raw = main.0 as isize;
     std::thread::spawn(move || {
         let status = (|| -> Result<String, String> {
             let addr = freefall_client_core::transport::loopback_addr(BRAIN_URL)?;
-            if keys.is_empty() {
+            if keys.is_empty() && !is_local {
                 return Err("kein API-Schlüssel – im Menü am Symbol: Einrichtung …".into());
             }
             for _ in 0..50 {
@@ -676,7 +710,7 @@ fn start_brain_after(main: HWND, stopped: bool) {
             let py =
                 python().ok_or("Freefall-Gehirn nicht gefunden: Freefall installieren oder WINDIVE_PYTHON setzen")?;
             let mut cmd = brain_command(&py, addr);
-            cmd.args(["--provider", spec, "--decider", decider]);
+            cmd.args(["--provider", spec.as_str(), "--decider", decider]);
             if let Some(f) = fallback {
                 // A busy planner (503/429) hands that turn to this one
                 // (src/freefall/providers/fallback.py).
@@ -737,7 +771,9 @@ fn repaint() {
 
 /// Dark title-less frame with Windows 11's round corners and shadow.
 fn dark_frame(popup: HWND) {
-    use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+    };
     // SAFETY: attributes on our own window, pointers live for the call;
     // older Windows ignores what it does not know.
     unsafe {
@@ -971,6 +1007,13 @@ fn on_wake_info(main: HWND, text: &str) {
 /// task runs, what follows corrects that task (Skydive does this too: talk
 /// over it, it changes course).
 fn on_wake() {
+    if settings::ai() == settings::Ai::Live {
+        if !live_running() {
+            let main = state().main;
+            toggle_live(hwnd(main));
+        }
+        return;
+    }
     if TALK.with(|t| t.borrow().is_some()) || ear_capturing() || ENROLL.with(|e| e.borrow().is_some()) {
         return;
     }
@@ -1281,13 +1324,23 @@ fn tray_menu(main: HWND) {
         item(ID_SPEAK, "Antworten vorlesen", settings::speak_on());
         item(ID_MEMORY, "Letzte Aufträge und Vorlieben merken", settings::memory_on());
         item(ID_FORGET, "Gedächtnis löschen", false);
-        item(
-            ID_THOROUGH,
-            "Gründlich planen (Claude Sonnet: weniger Fehlklicks, teurer)",
-            settings::thorough_on(),
-        );
+        {
+            let sub = CreatePopupMenu().unwrap_or_default();
+            let now = settings::ai();
+            for (i, a) in settings::Ai::ALL.iter().enumerate() {
+                let label = wide(ai_name(*a));
+                let flags = if *a == now { MF_STRING | MF_CHECKED } else { MF_STRING };
+                let _ = AppendMenuW(sub, flags, ID_AI + i, PCWSTR(label.as_ptr()));
+            }
+            let t = wide(&format!("KI-Modus: {}", ai_short(now)));
+            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(t.as_ptr()));
+        }
         item(ID_SETUP, "Einrichtung …", false);
-        item(ID_UPDATES, "Nach Updates suchen (GitHub, beim Start)", settings::updates_on());
+        item(
+            ID_UPDATES,
+            "Nach Updates suchen (GitHub, beim Start)",
+            settings::updates_on(),
+        );
         if let Some(v) = UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             item(ID_INSTALL_UPDATE, &format!("Update auf {v} installieren …"), false);
         }
@@ -1313,6 +1366,16 @@ fn submit() {
     };
     let text = text.trim().to_string();
     if text.is_empty() {
+        return;
+    }
+    if live_running() {
+        // Live: typed words go into the conversation.
+        // SAFETY: clearing a live edit control.
+        unsafe {
+            let _ = SetWindowTextW(input, w!(""));
+        }
+        append(&format!("> {text}"));
+        steer(Steer::Say(text));
         return;
     }
     if state().busy {
@@ -1554,6 +1617,7 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
         // user chose it there: Freefall's terminal question before the
         // first frame has no terminal to ask in here.
         yes: true,
+        live: None,
     };
     // The question box takes the front; in Drive mode the target gets it
     // back before the next key goes out.
@@ -1627,8 +1691,16 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
             out("🔇 Ton umgeschaltet.".into());
         }
         Volume(n) => {
-            act::key(if n > 0 { act::VK_VOLUME_UP } else { act::VK_VOLUME_DOWN }, n.unsigned_abs());
-            out(format!("🔊 {} ({}{} %).", if n > 0 { "Lauter" } else { "Leiser" }, if n > 0 { "+" } else { "−" }, n.abs() * 2));
+            act::key(
+                if n > 0 { act::VK_VOLUME_UP } else { act::VK_VOLUME_DOWN },
+                n.unsigned_abs(),
+            );
+            out(format!(
+                "🔊 {} ({}{} %).",
+                if n > 0 { "Lauter" } else { "Leiser" },
+                if n > 0 { "+" } else { "−" },
+                n.abs() * 2
+            ));
         }
         Desktop => {
             act::combo(&[act::VK_LWIN, b'D' as u16]);
@@ -1637,7 +1709,11 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
         Minimize | Maximize => {
             back_to_app();
             act::combo(&[act::VK_LWIN, if q == Minimize { act::VK_DOWN } else { act::VK_UP }]);
-            out(format!("{} {}.", target.as_deref().unwrap_or("Fenster"), if q == Minimize { "minimiert" } else { "maximiert" }));
+            out(format!(
+                "{} {}.",
+                target.as_deref().unwrap_or("Fenster"),
+                if q == Minimize { "minimiert" } else { "maximiert" }
+            ));
         }
         Remind { after, what } => {
             schedule(after, what.clone());
@@ -1658,7 +1734,10 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
             match act::selection() {
                 Some(text) => {
                     let short: String = text.chars().take(400).collect();
-                    out(format!("» {short}{}", if text.chars().count() > 400 { " …" } else { "" }));
+                    out(format!(
+                        "» {short}{}",
+                        if text.chars().count() > 400 { " …" } else { "" }
+                    ));
                     crate::speak::say(&text);
                 }
                 None => out("Nichts markiert: erst Text markieren, dann „lies das vor“.".into()),
@@ -1741,7 +1820,10 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
         }
         Press(name) | PointAt(name) => {
             if mode == Mode::DryRun {
-                out(format!("(Probe) Würde „{name}“ {}.", if is_point { "zeigen" } else { "klicken" }));
+                out(format!(
+                    "(Probe) Würde „{name}“ {}.",
+                    if is_point { "zeigen" } else { "klicken" }
+                ));
                 return true;
             }
             let point = is_point || mode == Mode::Guide;
@@ -1774,7 +1856,9 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
             if n == 0 {
                 out("Im Fenster vorne habe ich nichts zum Anklicken gefunden.".into());
             } else {
-                out(format!("{n} Nummern gezeigt. Sag „Klick 3“ (oder die Nummer, die du willst)."));
+                out(format!(
+                    "{n} Nummern gezeigt. Sag „Klick 3“ (oder die Nummer, die du willst)."
+                ));
             }
         }
         HideNumbers => {
@@ -1826,7 +1910,11 @@ fn ask_click(name: &str) -> bool {
 }
 
 fn show_name(name: &str) -> String {
-    if name.is_empty() { "Unbenanntes Element".into() } else { format!("„{name}“") }
+    if name.is_empty() {
+        "Unbenanntes Element".into()
+    } else {
+        format!("„{name}“")
+    }
 }
 
 fn list_path(list: &str) -> Option<std::path::PathBuf> {
@@ -1836,7 +1924,13 @@ fn list_path(list: &str) -> Option<std::path::PathBuf> {
 fn read_list(list: &str) -> Vec<String> {
     list_path(list)
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+        .map(|s| {
+            s.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -1853,7 +1947,13 @@ fn weather(place: Option<&str>) -> Option<String> {
     let enc: String = place
         .unwrap_or("")
         .bytes()
-        .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect();
     let mut cmd = Command::new("curl.exe");
     cmd.args(["-s", "-f", "-m", "10", "-G"])
@@ -1902,7 +2002,9 @@ fn spoken_duration(d: Duration) -> String {
 }
 
 fn epoch() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn reminders_path() -> Option<std::path::PathBuf> {
@@ -1928,7 +2030,9 @@ fn schedule(after: Duration, what: String) {
 fn wait_for(line: String) {
     let main = state().main;
     std::thread::spawn(move || {
-        let Some((due, what)) = line.split_once('\t') else { return };
+        let Some((due, what)) = line.split_once('\t') else {
+            return;
+        };
         let due: u64 = due.parse().unwrap_or(0);
         let late = epoch() > due + 120;
         std::thread::sleep(Duration::from_secs(due.saturating_sub(epoch())));
@@ -1938,14 +2042,26 @@ fn wait_for(line: String) {
             let rest: String = s.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect();
             let _ = std::fs::write(&p, rest);
         }
-        post_box(main, WM_REMIND, if late { format!("{what} (verpasst, Windive war aus)") } else { what.to_string() });
+        post_box(
+            main,
+            WM_REMIND,
+            if late {
+                format!("{what} (verpasst, Windive war aus)")
+            } else {
+                what.to_string()
+            },
+        );
     });
 }
 
 /// At start: the reminders from last time wait again.
 fn restore_reminders() {
     let Some(p) = reminders_path() else { return };
-    for l in std::fs::read_to_string(p).unwrap_or_default().lines().filter(|l| l.contains('\t')) {
+    for l in std::fs::read_to_string(p)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains('\t'))
+    {
         wait_for(l.to_string());
     }
 }
@@ -1967,13 +2083,17 @@ fn check_update(main: HWND) {
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         let Ok(o) = cmd.output() else { return };
-        let Some(tag) = task::tag_name(&String::from_utf8_lossy(&o.stdout)) else { return };
+        let Some(tag) = task::tag_name(&String::from_utf8_lossy(&o.stdout)) else {
+            return;
+        };
         if task::newer(&tag, env!("CARGO_PKG_VERSION")) {
             *UPDATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tag.clone());
             post_box(
                 main,
                 WM_LINE,
-                format!("⬆ Windive {tag} ist da. Installieren: Rechtsklick aufs Symbol → „Update auf {tag} installieren …“"),
+                format!(
+                    "⬆ Windive {tag} ist da. Installieren: Rechtsklick aufs Symbol → „Update auf {tag} installieren …“"
+                ),
             );
         }
     });
@@ -1982,7 +2102,9 @@ fn check_update(main: HWND) {
 /// Downloads the new setup and starts it; Windive quits so the setup can
 /// replace it. The setup asks before it changes anything.
 fn install_update(main: HWND) {
-    let Some(tag) = UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    let Some(tag) = UPDATE.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        return;
+    };
     append(&format!("Lade Windive {tag} …"));
     let main = main.0 as isize;
     std::thread::spawn(move || {
@@ -1997,7 +2119,11 @@ fn install_update(main: HWND) {
         }
         let ok = cmd.status().is_ok_and(|s| s.success()) && path.metadata().is_ok_and(|m| m.len() > 1_000_000);
         if !ok {
-            post_box(main, WM_LINE, format!("Download ging nicht. Von Hand: {RELEASES}/latest"));
+            post_box(
+                main,
+                WM_LINE,
+                format!("Download ging nicht. Von Hand: {RELEASES}/latest"),
+            );
             return;
         }
         // Through Explorer: started from here it would inherit Windive's
@@ -2179,6 +2305,10 @@ unsafe extern "system" fn place_confirm(code: i32, wp: WPARAM, lp: LPARAM) -> LR
 
 /// Shortcut down: record while it is held. A tap ends up as typing.
 fn start_talk(main: HWND, key: u16) {
+    if settings::ai() == settings::Ai::Live {
+        toggle_live(main);
+        return;
+    }
     if busy_in_drive() || audio::stt_spec(|n| keys().iter().any(|(m, _)| *m == n)).is_none() {
         return;
     }
@@ -2312,7 +2442,156 @@ fn set_label_text(text: &str) {
 /// words as if they were typed (so "öffne Chrome und …" works spoken too).
 /// `heard_freely`: it came in conversation mode, without the wake word or a
 /// key: noise is then dropped without a word, and "danke" ends the mode.
+/// The models Ollama on this PC has pulled (none when it is not running).
+fn ollama_models() -> Vec<String> {
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(["-s", "-m", "2", "http://127.0.0.1:11434/api/tags"]);
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.output()
+        .map(|o| task::ollama_names(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
+fn ai_name(a: settings::Ai) -> &'static str {
+    match a {
+        settings::Ai::Fast => "Schnell – Claude Haiku (Standard, günstig)",
+        settings::Ai::Thorough => "Gründlich – Claude Sonnet (weniger Fehlklicks, teurer)",
+        settings::Ai::Local => "Lokal – Ollama auf diesem PC (nichts geht ins Netz, kostenlos)",
+        settings::Ai::Live => "Live – Dauergespräch, sieht den Bildschirm (Gemini Live / OpenAI)",
+    }
+}
+
+fn ai_short(a: settings::Ai) -> &'static str {
+    match a {
+        settings::Ai::Fast => "Schnell",
+        settings::Ai::Thorough => "Gründlich",
+        settings::Ai::Local => "Lokal",
+        settings::Ai::Live => "Live",
+    }
+}
+
+fn ai_hint(a: settings::Ai) -> &'static str {
+    match a {
+        settings::Ai::Fast => "Das Gehirn startet neu …",
+        settings::Ai::Thorough => "Das Gehirn startet neu (Claude Sonnet) …",
+        settings::Ai::Local => {
+            "Bildschirm und Planung bleiben auf dem PC; die Spracherkennung läuft weiter über die Cloud."
+        }
+        settings::Ai::Live => {
+            "Sprechtaste oder „Hey Jarvis“ startet das Gespräch, nochmal drücken oder Esc Esc beendet es."
+        }
+    }
+}
+
+fn live_running() -> bool {
+    LIVE_RUNNING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A live session runs (from start until its thread ended).
+static LIVE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A live session ends after this long without being stopped.
+const LIVE_SECONDS: u64 = 15 * 60;
+
+/// Live mode: the talk key starts an always-on voice-and-screen session,
+/// pressed again it ends it.
+fn toggle_live(main: HWND) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if live_running() {
+        steer(Steer::Stop);
+        set_label_text("Live wird beendet …");
+        return;
+    }
+    let keys = keys();
+    let Some((spec, label)) = task::live_provider(|n| keys.iter().any(|(m, _)| *m == n)) else {
+        show_popup();
+        append("Live braucht einen Gemini- oder OpenAI-Schlüssel (Menü am Symbol: Einrichtung …).");
+        return;
+    };
+    let (busy, mode, target) = {
+        let s = state();
+        (s.busy, s.mode, s.target.clone())
+    };
+    if busy {
+        append("Erst den laufenden Auftrag beenden (Esc Esc), dann Live starten.");
+        return;
+    }
+    LIVE_RUNNING.store(true, Relaxed);
+    state().busy = true;
+    show_popup();
+    refresh_label();
+    crate::speak::stop();
+    companion::set_mood(Mood::Listening);
+    append(&format!(
+        "🔴 Live mit {label}: einfach sprechen. Taste nochmal oder Esc Esc beendet."
+    ));
+    let main_raw = main.0 as isize;
+    std::thread::spawn(move || {
+        let out = |s: String| post_box(main_raw, WM_LINE, s);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ears = {
+            let stop = stop.clone();
+            let play = settings::speak_on();
+            std::thread::spawn(move || crate::voice::run(stop, play, |e| post_box(main_raw, WM_LINE, e)))
+        };
+        let a = Args {
+            brain: BRAIN_URL.into(),
+            text: Some("Live".into()),
+            mode,
+            private: target.clone(),
+            fake: false,
+            seconds: LIVE_SECONDS,
+            drive_consent: mode == Mode::Drive,
+            memory: None,
+            yes: true,
+            live: Some(spec.into()),
+        };
+        let ask: freefall_client_core::session::Confirmer = Box::new(confirm);
+        let token = OWNER_TOKEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let result = freefall_windows::run_real_with(&a, Some(ask), token, |line| {
+            if let Some(l) = live_friendly(&line) {
+                out(l);
+            }
+        });
+        stop.store(true, Relaxed);
+        let _ = ears.join();
+        out(match result {
+            Ok(()) => "⏹ Live beendet.".into(),
+            Err(e) => format!("Live beendet: {}", task::friendly(&e)),
+        });
+        LIVE_RUNNING.store(false, Relaxed);
+        // SAFETY: plain post to the main window.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd(main_raw)), WM_DONE, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// The live run's lines for the panel: what was said both ways; the
+/// session's housekeeping is left out.
+fn live_friendly(line: &str) -> Option<String> {
+    if let Some(t) = line.strip_prefix("live.user: ") {
+        return Some(format!("> {t}"));
+    }
+    if let Some(t) = line.strip_prefix("live.agent: ") {
+        return Some(format!("» {t}"));
+    }
+    if line.starts_with("live: on ") {
+        return Some("🎤 Live hört zu.".into());
+    }
+    if line.starts_with("session ") || line.starts_with("brain verified") || line.starts_with("say: ") {
+        return None;
+    }
+    let f = task::friendly(line);
+    (!f.trim().is_empty()).then_some(f)
+}
+
 fn submit_voice(pcm: Vec<u8>, heard_freely: bool) {
+    if live_running() {
+        return; // the live session hears the microphone itself
+    }
     let (busy, mode, target, main) = {
         let s = state();
         (s.busy, s.mode, s.target.clone(), s.main)
@@ -2592,13 +2871,13 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     }
                 }
                 // SAFETY: ends this thread's message loop.
-                ID_THOROUGH => {
-                    settings::set_thorough(!settings::thorough_on());
-                    append(if settings::thorough_on() {
-                        "Gründlich planen: an (Claude Sonnet). Das Gehirn startet neu …"
-                    } else {
-                        "Gründlich planen: aus (Claude Haiku). Das Gehirn startet neu …"
-                    });
+                id if (ID_AI..ID_AI + settings::Ai::ALL.len()).contains(&id) => {
+                    let a = settings::Ai::ALL[id - ID_AI];
+                    if live_running() {
+                        steer(Steer::Stop);
+                    }
+                    settings::set_ai(a);
+                    append(&format!("KI-Modus: {}. {}", ai_short(a), ai_hint(a)));
                     restart_brain(h);
                 }
                 ID_UPDATES => settings::set_updates(!settings::updates_on()),
@@ -2784,7 +3063,11 @@ fn panel_view_paint(h: HWND) {
 /// Like ear_capturing, but safe inside a paint that may come while the
 /// ear is borrowed.
 fn ear_capturing_now() -> bool {
-    EAR.with(|e| e.try_borrow().ok().is_some_and(|e| e.as_ref().is_some_and(|e| e.capturing())))
+    EAR.with(|e| {
+        e.try_borrow()
+            .ok()
+            .is_some_and(|e| e.as_ref().is_some_and(|e| e.capturing()))
+    })
 }
 
 fn panel_hit(h: HWND, lp: LPARAM) -> crate::panel::Hit {
@@ -2834,7 +3117,11 @@ unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let _ = windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut pt);
             }
             let hit = crate::panel::hit(h, pt.x, pt.y, false, false);
-            LRESULT(if hit == Hit::Caption { HTCAPTION as isize } else { HTCLIENT as isize })
+            LRESULT(if hit == Hit::Caption {
+                HTCAPTION as isize
+            } else {
+                HTCLIENT as isize
+            })
         }
         WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
             let mut pt = POINT::default();
@@ -2861,6 +3148,7 @@ unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             match panel_hit(h, lp) {
                 Hit::Close => hide_popup(),
                 Hit::Settings => tray_menu(main),
+                Hit::Mic if settings::ai() == settings::Ai::Live => toggle_live(main),
                 Hit::Mic => {
                     // SAFETY: a plain post to the main window.
                     unsafe {
@@ -2882,7 +3170,8 @@ unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             unsafe {
                 windows::Win32::Graphics::Gdi::SetTextColor(dc, crate::panel::TEXT);
                 windows::Win32::Graphics::Gdi::SetBkColor(dc, crate::panel::FIELD);
-                let b = *BRUSH.get_or_init(|| windows::Win32::Graphics::Gdi::CreateSolidBrush(crate::panel::FIELD).0 as isize);
+                let b = *BRUSH
+                    .get_or_init(|| windows::Win32::Graphics::Gdi::CreateSolidBrush(crate::panel::FIELD).0 as isize);
                 LRESULT(b)
             }
         }
