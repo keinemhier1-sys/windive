@@ -39,7 +39,7 @@ Du sagst **„Hey Windy, öffne Outlook und schreib Anna eine Mail mit Betreff E
 Windive nimmt immer den schnellsten Weg und fragt die KI nur, wenn es nötig ist:
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["Du sagst etwas"] --> B{"Kurzbefehl?<br/>rechnen, Wetter, Timer,<br/>Lautstärke, Listen"}
     B -- ja --> B1["sofort erledigt<br/>(Millisekunden)"]
     B -- nein --> C{"Knopf mit Namen?<br/>„Klick auf Speichern“"}

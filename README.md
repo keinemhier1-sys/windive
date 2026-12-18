@@ -39,7 +39,7 @@ You say **"Hey Windy, open Outlook and write Anna an email with the subject Groc
 Windive always takes the fastest path and asks a model only when it has to:
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["You say something"] --> B{"Quick command?<br/>calculate, weather, timer,<br/>volume, lists"}
     B -- yes --> B1["done at once<br/>(milliseconds)"]
     B -- no --> C{"Button by name?<br/>'Click Save'"}
