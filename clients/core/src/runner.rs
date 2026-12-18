@@ -411,6 +411,35 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 }
 
 /// A line for a `live.*` event, or the error that ends the session.
+/// live_line, plus the user's own words: Gemini sends them in pieces and
+/// never marks them finished (18.12.2026: nothing the user said showed, and
+/// a spoken "Tschüss" never ended the session). The brain resends the whole
+/// utterance with each piece, so the newest is kept in `heard` and counts as
+/// said once the user stops speaking or the model starts to answer.
+pub fn live_lines(kind: &str, data: &serde_json::Value, heard: &mut Option<String>) -> Result<Vec<String>, String> {
+    let is = |k: &str, v: &str| data.get(k).and_then(|x| x.as_str()) == Some(v);
+    let finished = data.get("final").and_then(|v| v.as_bool()) == Some(true);
+    let mut out = Vec::new();
+    if kind == "live.transcript" && is("role", "user") {
+        if finished {
+            *heard = None;
+        } else {
+            let said = data.get("text").and_then(|v| v.as_str()).unwrap_or_default().trim();
+            *heard = (!said.is_empty()).then(|| said.to_string());
+            return Ok(out);
+        }
+    }
+    let boundary = (kind == "live.activity" && data.get("active").and_then(|v| v.as_bool()) == Some(false))
+        || (kind == "live.transcript" && is("role", "agent"));
+    if boundary && let Some(said) = heard.take() {
+        out.push(format!("live.user: {said}"));
+    }
+    if let Some(line) = live_line(kind, data)? {
+        out.push(line);
+    }
+    Ok(out)
+}
+
 pub fn live_line(kind: &str, data: &serde_json::Value) -> Result<Option<String>, String> {
     let text = |k: &str| {
         data.get(k)
@@ -462,6 +491,7 @@ fn live_session<T: Transport>(
     let start = Instant::now();
     let mut last_frame = Duration::ZERO;
     let mut acted = c.results.len();
+    let mut heard: Option<String> = None;
     let result = (|| loop {
         let now = start.elapsed();
         if now >= budget {
@@ -487,7 +517,7 @@ fn live_session<T: Transport>(
                 .extend(std::mem::take(&mut c.voice));
         }
         for (kind, data) in std::mem::take(&mut c.live_events) {
-            if let Some(line) = live_line(&kind, &data)? {
+            for line in live_lines(&kind, &data, &mut heard)? {
                 output(line);
             }
         }
@@ -582,6 +612,29 @@ fn wait_for_task<T: Transport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unfinished_user_words_count_once_the_model_answers() {
+        use serde_json::json;
+        let mut heard = None;
+        let t = |role: &str, text: &str, fin: bool| json!({"role": role, "text": text, "final": fin});
+        let mut lines = Vec::new();
+        for (k, d) in [
+            ("live.transcript", t("user", "Tsch", false)),
+            ("live.transcript", t("user", "Tschüss!", false)),
+            ("live.transcript", t("agent", "Bis", false)),
+            ("live.transcript", t("agent", "Bis bald!", true)),
+            ("live.transcript", t("user", "Wie spät", false)),
+            ("live.activity", json!({"who": "user", "active": false})),
+        ] {
+            lines.extend(live_lines(k, &d, &mut heard).unwrap());
+        }
+        assert_eq!(
+            lines,
+            ["live.user: Tschüss!", "live.agent: Bis bald!", "live.user: Wie spät"]
+        );
+        assert!(heard.is_none());
+    }
 
     #[test]
     fn live_events_become_lines_and_a_closed_session_ends_it() {

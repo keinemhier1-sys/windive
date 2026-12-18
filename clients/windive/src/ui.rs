@@ -2714,12 +2714,23 @@ fn toggle_live(main: HWND) {
     // Live sees the whole screen. It used to take the remembered target
     // app, so it saw only that window and every click elsewhere came back
     // refused (18.12.2026: a weather question ended in "something with the
-    // browser does not work"). Handeln clicks only inside a bound window, so
-    // there Live talks, looks and searches the web.
+    // browser does not work"). Handeln clicks only inside a bound window and
+    // cannot start programs (open only restores the bound app), so Live
+    // asked to "open the calculator" pressed the Windows key and was refused
+    // over and over (18.12.2026, headset test). Live in Handeln therefore
+    // asks once to use the real mouse and keyboard, as Steuern does.
     let target: Option<String> = None;
-    if mode == Mode::Background {
-        append("Im Modus Handeln redet, sieht und sucht Live – klicken kann es im Modus Steuern.");
-    }
+    let mode = if mode == Mode::Background {
+        if drive_consent() {
+            append("🖱 Live arbeitet mit echter Maus und Tastatur. Maus bewegen unterbricht, Esc Esc stoppt.");
+            Mode::Drive
+        } else {
+            append("Live redet, sieht und sucht – klicken und öffnen kann es so nicht.");
+            Mode::Background
+        }
+    } else {
+        mode
+    };
     LIVE_RUNNING.store(true, Relaxed);
     state().busy = true;
     show_popup();

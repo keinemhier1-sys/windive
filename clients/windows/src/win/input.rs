@@ -388,7 +388,14 @@ impl Input for WinInput {
     /// minimized windows back so capture sees them. Starting another app
     /// would leave the binding, so that happens in Windive before a task.
     fn open(&mut self, name: &str, target: Option<TargetBinding>) -> Result<&'static str, String> {
-        target.ok_or("no_target_app")?;
+        // Live works on the whole screen, with no bound app. There open
+        // starts the app or brings it forward: Live asked to "open the
+        // calculator" pressed the Windows key, the Start menu came up, and
+        // the turn stalled there (18.12.2026, headset test).
+        if target.is_none() {
+            super::apps::open(name, std::time::Duration::from_secs(6))?;
+            return Ok("open-launch");
+        }
         super::apps::restore(name);
         Ok("open-restore")
     }
