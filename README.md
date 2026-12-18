@@ -73,6 +73,10 @@ The interface is in German for now. English labels are welcome as a contribution
 | "Read that to me" | reads the selected text aloud |
 | "Take dictation" … "end dictation" | types what you say into the app in front, with paragraphs |
 | "Again" | repeats the last task |
+| "What is 15 percent of 80?" | calculates instantly, no model (German phrasing) |
+| "What's the weather in Bremen?" | asks wttr.in and reads it out |
+| "Put milk and eggs on the shopping list" | keeps lists you can have read out |
+| "Volume to 30", "take a screenshot", "lock the screen" | done directly |
 | "Any new mail?" | reads out sender and subject of the unread mails |
 
 ## Build from source

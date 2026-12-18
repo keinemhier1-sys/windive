@@ -70,6 +70,10 @@ Das Gehirn (Python) ist im Setup enthalten, du musst nichts weiter installieren.
 | „Lies mir das vor“ | liest den markierten Text vor |
 | „Schreib mit“ … „Diktat Ende“ | tippt alles Gesagte ins Programm vorne, mit Absätzen |
 | „Nochmal“ | wiederholt den letzten Auftrag |
+| „Was ist 15 Prozent von 80?“ | rechnet sofort, ohne KI |
+| „Wie ist das Wetter in Bremen?“ | fragt wttr.in und liest es vor |
+| „Setz Milch und Eier auf die Einkaufsliste“ / „Was steht auf der Einkaufsliste?“ | führt Listen, liest sie vor |
+| „Lautstärke auf 30“, „Mach einen Screenshot“, „Sperre den Bildschirm“ | direkt erledigt |
 | „Neue Mails?“ | liest Absender und Betreff der ungelesenen vor |
 | „Danke“ | beendet das Gespräch |
 

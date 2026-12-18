@@ -10,6 +10,33 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 const CF_UNICODETEXT: u32 = 13;
+pub const VK_SNAPSHOT: u16 = 0x2C;
+
+/// The default output device's master volume, 0..=100.
+pub fn set_volume(percent: u32) -> bool {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    // SAFETY: COM on this thread (already initialised is fine); each result
+    // is checked.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else {
+            return false;
+        };
+        let Ok(dev) = en.GetDefaultAudioEndpoint(eRender, eConsole) else { return false };
+        let Ok(vol) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else { return false };
+        let _ = vol.SetMute(false, std::ptr::null());
+        vol.SetMasterVolumeLevelScalar(percent.min(100) as f32 / 100.0, std::ptr::null()).is_ok()
+    }
+}
+
+pub fn lock() {
+    // SAFETY: plain call.
+    unsafe {
+        let _ = windows::Win32::System::Shutdown::LockWorkStation();
+    }
+}
 
 pub const VK_PLAY_PAUSE: u16 = 0xB3;
 pub const VK_NEXT_TRACK: u16 = 0xB0;

@@ -310,6 +310,7 @@ pub fn run() {
             enable_wake(main);
         }
         check_update(main);
+        restore_reminders();
         // Started by hand: show the window, so the start is seen. Started
         // with Windows (--autostart): stay quiet in the tray.
         if !std::env::args().any(|a| a == "--autostart") {
@@ -1678,7 +1679,122 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
             DICTATING.store(false, std::sync::atomic::Ordering::Relaxed);
             say("Diktat beendet.");
         }
+        Calc { said, result } => {
+            let n = crate::quick::german_number(result);
+            out(format!("» {said} = {n}"));
+            if settings::speak_on() {
+                crate::speak::say(&format!("Das ist {n}."));
+            }
+        }
+        Weather(place) => match weather(place.as_deref()) {
+            Some(w) => say(&w),
+            None => out("Das Wetter ließ sich gerade nicht abrufen (keine Verbindung zu wttr.in?).".into()),
+        },
+        ListAdd { list, items } => {
+            let mut have = read_list(&list);
+            let mut added = Vec::new();
+            for i in items {
+                if !have.iter().any(|h| h.eq_ignore_ascii_case(&i)) {
+                    have.push(i.clone());
+                    added.push(i);
+                }
+            }
+            write_list(&list, &have);
+            if added.is_empty() {
+                say(&format!("Steht schon auf der {list}."));
+            } else {
+                say(&format!("{} auf die {list} gesetzt.", added.join(" und ")));
+            }
+        }
+        ListRead(list) => {
+            let have = read_list(&list);
+            if have.is_empty() {
+                say(&format!("Die {list} ist leer."));
+            } else {
+                say(&format!("Auf der {list}: {}.", have.join(", ")));
+            }
+        }
+        ListClear(list) => {
+            // Kept once as …-alt.txt: "lösche" by mistake is not the end.
+            if let Some(p) = list_path(&list) {
+                let _ = std::fs::rename(&p, p.with_file_name(format!("{list}-alt.txt")));
+            }
+            say(&format!("Die {list} ist jetzt leer."));
+        }
+        Screenshot => {
+            act::combo(&[act::VK_LWIN, act::VK_SNAPSHOT]);
+            out("📷 Screenshot gespeichert (Bilder → Screenshots).".into());
+        }
+        Lock => {
+            out("Bildschirm gesperrt.".into());
+            act::lock();
+        }
+        VolumeSet(n) => {
+            if act::set_volume(n) {
+                out(format!("🔊 Lautstärke {n} %."));
+            } else {
+                out("Die Lautstärke ließ sich nicht setzen.".into());
+            }
+        }
     }
+}
+
+fn list_path(list: &str) -> Option<std::path::PathBuf> {
+    Some(settings::dir()?.join("listen").join(format!("{list}.txt")))
+}
+
+fn read_list(list: &str) -> Vec<String> {
+    list_path(list)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn write_list(list: &str, items: &[String]) {
+    if let Some(p) = list_path(list) {
+        let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+        let _ = std::fs::write(p, items.join("\r\n") + "\r\n");
+    }
+}
+
+/// The weather from wttr.in (no key; the place, or without one the
+/// location of the internet connection, goes there).
+fn weather(place: Option<&str>) -> Option<String> {
+    let enc: String = place
+        .unwrap_or("")
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect();
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(["-s", "-f", "-m", "10", "-G"])
+        // ASCII only: curl.exe gets its arguments in the ANSI code page, and
+        // "gefühlt" came back as "gef\u{fffd}hlt" (18.12.2026).
+        .args(["--data-urlencode", "format=%l: %C, %t, FEELS %f, Wind %w, Regen %p"])
+        .args(["--data-urlencode", "lang=de"])
+        .arg(format!("https://wttr.in/{enc}"));
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let o = cmd.output().ok()?;
+    let w = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    (o.status.success() && !w.is_empty() && !w.contains('<')).then(|| tidy_weather(&w))
+}
+
+/// "Bremen: Örtlich Regen, +6°C, FEELS +3°C, Wind ↖17km/h, Regen 0.0mm"
+/// as it is read aloud: no arrows, no dry rain, German decimals.
+fn tidy_weather(w: &str) -> String {
+    w.split(", ")
+        .filter(|part| part.trim() != "Regen 0.0mm")
+        .collect::<Vec<_>>()
+        .join(", ")
+        .replace("FEELS", "gefühlt")
+        .replace(['←', '↑', '→', '↓', '↖', '↗', '↘', '↙'], "")
+        .replace('+', "")
+        .replace("°C", " Grad")
+        .replace("km/h", " km/h")
+        .replace("mm", " mm")
+        .replace('.', ",")
 }
 
 fn spoken_duration(d: Duration) -> String {
@@ -1695,14 +1811,53 @@ fn spoken_duration(d: Duration) -> String {
     }
 }
 
-/// After `after`, the main window shows and says `what`. Kept in memory
-/// only: quitting Windive drops what is still waiting.
+fn epoch() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn reminders_path() -> Option<std::path::PathBuf> {
+    Some(settings::dir()?.join("erinnerungen.txt"))
+}
+
+static REMINDERS: Mutex<()> = Mutex::new(());
+
+/// After `after`, the main window shows and says `what`. Written to
+/// erinnerungen.txt as "due<TAB>text", so a restart (or a reboot) keeps it.
 fn schedule(after: Duration, what: String) {
+    let line = format!("{}\t{}", epoch() + after.as_secs(), what.replace(['\r', '\n'], " "));
+    if let Some(p) = reminders_path() {
+        let _g = REMINDERS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = std::fs::read_to_string(&p).unwrap_or_default();
+        s.push_str(&line);
+        s.push('\n');
+        let _ = std::fs::write(&p, s);
+    }
+    wait_for(line);
+}
+
+fn wait_for(line: String) {
     let main = state().main;
     std::thread::spawn(move || {
-        std::thread::sleep(after);
-        post_box(main, WM_REMIND, what);
+        let Some((due, what)) = line.split_once('\t') else { return };
+        let due: u64 = due.parse().unwrap_or(0);
+        let late = epoch() > due + 120;
+        std::thread::sleep(Duration::from_secs(due.saturating_sub(epoch())));
+        if let Some(p) = reminders_path() {
+            let _g = REMINDERS.lock().unwrap_or_else(|e| e.into_inner());
+            let s = std::fs::read_to_string(&p).unwrap_or_default();
+            let rest: String = s.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect();
+            let _ = std::fs::write(&p, rest);
+        }
+        post_box(main, WM_REMIND, if late { format!("{what} (verpasst, Windive war aus)") } else { what.to_string() });
     });
+}
+
+/// At start: the reminders from last time wait again.
+fn restore_reminders() {
+    let Some(p) = reminders_path() else { return };
+    for l in std::fs::read_to_string(p).unwrap_or_default().lines().filter(|l| l.contains('\t')) {
+        wait_for(l.to_string());
+    }
 }
 
 /// At start: asks GitHub for the latest release (curl ships with Windows).
@@ -2713,4 +2868,19 @@ unsafe extern "system" fn input_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, 
     }
     // SAFETY: default subclass handling.
     unsafe { DefSubclassProc(h, msg, wp, lp) }
+}
+
+#[cfg(test)]
+mod weather_tests {
+    #[test]
+    fn weather_reads_well() {
+        assert_eq!(
+            super::tidy_weather("Bremen: Örtlich Regen, +6°C, FEELS +3°C, Wind ↖17km/h, Regen 0.0mm"),
+            "Bremen: Örtlich Regen, 6 Grad, gefühlt 3 Grad, Wind 17 km/h"
+        );
+        assert_eq!(
+            super::tidy_weather("Köln: Regen, -1°C, FEELS -4°C, Wind →5km/h, Regen 1.2mm"),
+            "Köln: Regen, -1 Grad, gefühlt -4 Grad, Wind 5 km/h, Regen 1,2 mm"
+        );
+    }
 }
