@@ -191,6 +191,16 @@ pub fn set_ai(ai: Ai) {
     set("ai", ai.word());
 }
 
+/// Speech recognition on this PC (Parakeet) instead of a cloud service.
+/// Off unless switched on.
+pub fn local_stt_on() -> bool {
+    read().lines().any(|l| l.trim() == "local_stt=on")
+}
+
+pub fn set_local_stt(on: bool) {
+    set("local_stt", if on { "on" } else { "off" });
+}
+
 /// Ask GitHub at start whether a newer Windive is out (on unless off).
 pub fn updates_on() -> bool {
     !read().lines().any(|l| l.trim() == "updates=off")

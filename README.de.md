@@ -60,7 +60,7 @@ Im Menü am Symbol unter **„KI-Modus“** wählst du, wie Windive denkt:
 |---|---|---|
 | **Schnell** | Alltag | Claude Haiku oder das erste Modell, für das ein Schlüssel da ist. Standard, günstig |
 | **Gründlich** | knifflige Programme | Claude Sonnet: weniger Fehlklicks, teurer |
-| **Lokal** | Privatsphäre, keine Kosten | ein Bildmodell in [Ollama](https://ollama.com) auf diesem PC, z. B. `ollama pull qwen2.5vl:7b`. Das Gehirn bekommt keinen Schlüssel und kann deshalb nichts ins Netz schicken |
+| **Lokal** | Privatsphäre, keine Kosten | ein Bildmodell in [Ollama](https://ollama.com) auf diesem PC, z. B. `ollama pull qwen2.5vl:7b`. Das Gehirn bekommt keinen Schlüssel und kann deshalb nichts ins Netz schicken. Dazu im Menü *Spracherkennung auf diesem PC* einschalten, dann bleibt auch die Stimme auf dem PC |
 | **Live** | Gespräch statt Auftrag | Gemini Live oder OpenAI Realtime sieht den Bildschirm, antwortet mit Stimme und handelt, während du sprichst. Sprechtaste oder Mikrofonknopf startet und beendet es, Esc zweimal auch. Tippen geht ebenfalls |
 
 ## Alle Funktionen
@@ -123,7 +123,7 @@ Im Menü am Symbol unter **„KI-Modus“** wählst du, wie Windive denkt:
 ## Installation
 
 1. **[Windive-Setup.exe herunterladen](https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe)** und starten. Das Setup ist noch nicht signiert: Windows SmartScreen fragt nach, dann auf „Weitere Informationen“ → „Trotzdem ausführen“ klicken.
-2. Beim ersten Start öffnet sich die **Einrichtung**. Dort trägst du einen API-Schlüssel ein, z. B. von [Anthropic](https://console.anthropic.com), [OpenRouter](https://openrouter.ai), [Google Gemini](https://aistudio.google.com) (auch für Live) oder [DeepSeek](https://platform.deepseek.com) (günstig, auch für die Spracherkennung). Die Kosten richten sich nach deinem Anbieter; Windive selbst ist kostenlos. Für den Modus *Lokal* brauchst du keinen.
+2. Beim ersten Start öffnet sich die **Einrichtung**. Dort trägst du einen API-Schlüssel ein, z. B. von [Anthropic](https://console.anthropic.com), [OpenRouter](https://openrouter.ai), [Google Gemini](https://aistudio.google.com) (auch für Live) oder [DeepSeek](https://platform.deepseek.com) (günstig, auch für die Spracherkennung). Die Kosten richten sich nach deinem Anbieter; Windive selbst ist kostenlos. Für den Modus *Lokal* und die Spracherkennung auf diesem PC brauchst du keinen.
 3. Rechtsklick auf das Windive-Symbol unten rechts → **„Auf Startwort hören“** und optional **„Eigenes Codewort einlernen …“**.
 
 Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive einmalig etwa 115 MB Erkennungsmodelle mit geprüften Prüfsummen.
@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9** | Spracherkennung auf diesem PC (Parakeet v3, offline, einmalig 640 MB): etwa 0,2 s pro Satz, ohne Schlüssel, nichts verlässt den PC |
 | **0.8** | Umrechnen, Datum und Kalenderwoche, Fenster andocken und wechseln, Timer anzeigen und löschen, Zwischenablage vorlesen |
 | **0.7** | KI-Modus zur Wahl: Schnell, Gründlich, Lokal (Ollama), Live (Gemini Live / OpenAI Realtime) |
 | **0.6** | Knöpfe per Name und Nummer drücken, ohne KI in rund 0,1 s |
@@ -190,7 +191,6 @@ Der Windows-Teil liegt in `clients/windive` (Oberfläche, Sprache, Codewort, Liv
 
 - Signiertes Setup
 - Englische Oberfläche
-- Lokale Spracherkennung, damit *Lokal* auch die Stimme auf dem PC behält
 
 Fehler und Ideen gerne als [Issue](https://github.com/keinemhier1-sys/windive/issues).
 

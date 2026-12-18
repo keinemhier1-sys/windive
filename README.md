@@ -60,7 +60,7 @@ In the tray menu under **"KI-Modus"** you choose how Windive thinks:
 |---|---|---|
 | **Fast** | everyday use | Claude Haiku, or the first model a key reaches. Default, cheap |
 | **Thorough** | tricky apps | Claude Sonnet: fewer wrong clicks, costs more |
-| **Local** | privacy, no costs | a vision model in [Ollama](https://ollama.com) on this PC, e.g. `ollama pull qwen2.5vl:7b`. The brain gets no key, so it cannot send anything online |
+| **Local** | privacy, no costs | a vision model in [Ollama](https://ollama.com) on this PC, e.g. `ollama pull qwen2.5vl:7b`. The brain gets no key, so it cannot send anything online. Add *Speech recognition on this PC* from the menu and your voice stays on the PC too |
 | **Live** | conversation instead of tasks | Gemini Live or OpenAI Realtime watches the screen, answers by voice and acts while you talk. The talk key or the mic button starts and ends it, so does Esc twice. Typing works too |
 
 ## Everything it does
@@ -125,7 +125,7 @@ These quick commands understand German phrasing for now; everything else goes to
 ## Install
 
 1. **[Download Windive-Setup.exe](https://github.com/keinemhier1-sys/windive/releases/latest/download/Windive-Setup.exe)** and run it. The installer is not signed yet: Windows SmartScreen will ask, click "More info" → "Run anyway".
-2. On first start the **setup window** opens. Enter an API key, for example from [Anthropic](https://console.anthropic.com), [OpenRouter](https://openrouter.ai), [Google Gemini](https://aistudio.google.com) (also for Live) or [DeepSeek](https://platform.deepseek.com) (cheap, also does speech recognition). You pay your provider; Windive itself is free. The *Local* mode needs no key.
+2. On first start the **setup window** opens. Enter an API key, for example from [Anthropic](https://console.anthropic.com), [OpenRouter](https://openrouter.ai), [Google Gemini](https://aistudio.google.com) (also for Live) or [DeepSeek](https://platform.deepseek.com) (cheap, also does speech recognition). You pay your provider; Windive itself is free. The *Local* mode needs no key, and neither does speech recognition on this PC.
 3. Right-click the Windive icon in the tray → **"Auf Startwort hören"** (listen for the wake word) and optionally **"Eigenes Codewort einlernen …"** (train your own).
 
 The brain (Python) ships inside the installer. For the wake word, Windive downloads about 115 MB of detection models once, checked against pinned hashes. The interface is in German for now.
@@ -157,6 +157,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.9** | Speech recognition on this PC (Parakeet v3, offline, one-time 640 MB download): about 0.2 s per sentence, no key, nothing leaves the PC |
 | **0.8** | Unit conversion, dates and calendar weeks, snap and switch windows, list and clear timers, clipboard read aloud |
 | **0.7** | Pick the AI mode: Fast, Thorough, Local (Ollama), Live (Gemini Live / OpenAI Realtime) |
 | **0.6** | Press buttons by name or number without a model, in about 0.1 s |
@@ -192,7 +193,6 @@ The Windows app lives in `clients/windive` (UI, voice, wake word, Live) and `cli
 
 - A signed installer
 - An English interface
-- On-device speech recognition, so *Local* keeps your voice on the PC too
 
 Bugs and ideas are welcome as [issues](https://github.com/keinemhier1-sys/windive/issues).
 

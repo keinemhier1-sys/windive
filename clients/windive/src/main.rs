@@ -12,6 +12,8 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod localstt;
 mod look;
 mod memory;
 mod more;

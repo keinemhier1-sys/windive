@@ -116,6 +116,7 @@ const ID_DUCK: usize = 29;
 const ID_AI: usize = 40;
 const ID_UPDATES: usize = 31;
 const ID_INSTALL_UPDATE: usize = 32;
+const ID_LOCAL_STT: usize = 33;
 /// A newer release on GitHub ("v0.4.0"), found at start.
 static UPDATE: Mutex<Option<String>> = Mutex::new(None);
 const RELEASES: &str = "https://github.com/keinemhier1-sys/windive/releases";
@@ -312,6 +313,13 @@ pub fn run() {
         }
         check_update(main);
         restore_reminders();
+        // The model loads in the background, so the first sentence is quick.
+        if settings::local_stt_on()
+            && crate::localstt::ready()
+            && let Some(py) = python()
+        {
+            crate::localstt::warm(py, brain_src());
+        }
         // Started by hand: show the window, so the start is seen. Started
         // with Windows (--autostart): stay quiet in the tray.
         if !std::env::args().any(|a| a == "--autostart") {
@@ -1201,11 +1209,8 @@ fn enroll_take(pcm: Vec<u8>) {
                 // How speech recognition writes the word, to take it out of
                 // requests later (task::strip_wake).
                 let keys = keys();
-                let spoken = audio::stt_spec(|n| keys.iter().any(|(m, _)| *m == n))
-                    .and_then(|spec| {
-                        audio::transcribe(&py, brain_src().as_deref(), spec, TALK_LANGUAGE, &keys, &takes[0]).ok()
-                    })
-                    .unwrap_or_default();
+                let _ = &keys;
+                let spoken = hear(&takes[0]).unwrap_or_default();
                 format!("learned:{info}\t{spoken}")
             }
             Err(e) => format!("learnerror:{e}"),
@@ -1335,6 +1340,18 @@ fn tray_menu(main: HWND) {
             let t = wide(&format!("KI-Modus: {}", ai_short(now)));
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(t.as_ptr()));
         }
+        item(
+            ID_LOCAL_STT,
+            &format!(
+                "Spracherkennung auf diesem PC (offline{})",
+                if crate::localstt::ready() {
+                    String::new()
+                } else {
+                    format!(", einmalig {} MB", crate::localstt::SIZE_MB)
+                }
+            ),
+            settings::local_stt_on(),
+        );
         item(ID_SETUP, "Einrichtung …", false);
         item(
             ID_UPDATES,
@@ -2416,7 +2433,7 @@ fn start_talk(main: HWND, key: u16) {
         toggle_live(main);
         return;
     }
-    if busy_in_drive() || audio::stt_spec(|n| keys().iter().any(|(m, _)| *m == n)).is_none() {
+    if busy_in_drive() || !can_hear() {
         return;
     }
     match audio::Recorder::start() {
@@ -2562,6 +2579,71 @@ fn ollama_models() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Speech to text: on this PC when that is switched on and set up, else
+/// through the cloud service a key reaches.
+fn hear(pcm: &[u8]) -> Result<String, String> {
+    let py = python().ok_or("Freefall-Gehirn nicht gefunden")?;
+    if settings::local_stt_on() && crate::localstt::ready() {
+        return crate::localstt::transcribe(&py, brain_src().as_deref(), pcm);
+    }
+    let keys = keys();
+    match audio::stt_spec(|n| keys.iter().any(|(m, _)| *m == n)) {
+        Some(spec) => audio::transcribe(&py, brain_src().as_deref(), spec, TALK_LANGUAGE, &keys, pcm),
+        None => Err(
+            "Für Sprache fehlt ein DeepSeek- oder OpenAI-Schlüssel, oder die Spracherkennung auf diesem PC (Menü)."
+                .into(),
+        ),
+    }
+}
+
+/// Whether spoken words can be understood at all.
+fn can_hear() -> bool {
+    (settings::local_stt_on() && crate::localstt::ready())
+        || audio::stt_spec(|n| keys().iter().any(|(m, _)| *m == n)).is_some()
+}
+
+/// Menu: speech recognition on this PC on or off; the first time it
+/// installs the packages and downloads the model.
+fn toggle_local_stt(main: HWND) {
+    if settings::local_stt_on() {
+        settings::set_local_stt(false);
+        crate::localstt::stop();
+        append("Spracherkennung wieder über die Cloud.");
+        return;
+    }
+    let Some(py) = python() else {
+        append("Freefall-Gehirn nicht gefunden.");
+        return;
+    };
+    let src = brain_src();
+    if crate::localstt::ready() {
+        settings::set_local_stt(true);
+        crate::localstt::warm(py, src);
+        append("🎙 Spracherkennung auf diesem PC: an. Deine Stimme verlässt den PC nicht mehr.");
+        return;
+    }
+    append(&format!(
+        "Richte die Spracherkennung auf diesem PC ein: einmalig etwa {} MB, geprüft per Prüfsumme …",
+        crate::localstt::SIZE_MB
+    ));
+    let raw = main.0 as isize;
+    std::thread::spawn(move || {
+        let r = crate::localstt::install(&py, src.as_deref(), |p| {
+            post_box(raw, WM_LINE, format!("… {p} %"));
+        });
+        let text = match r {
+            Ok(()) => {
+                settings::set_local_stt(true);
+                crate::localstt::warm(py, src);
+                "🎙 Spracherkennung auf diesem PC: eingerichtet und an. Deine Stimme verlässt den PC nicht mehr."
+                    .to_string()
+            }
+            Err(e) => e,
+        };
+        post_box(raw, WM_LINE, text);
+    });
+}
+
 fn ai_name(a: settings::Ai) -> &'static str {
     match a {
         settings::Ai::Fast => "Schnell – Claude Haiku (Standard, günstig)",
@@ -2585,7 +2667,7 @@ fn ai_hint(a: settings::Ai) -> &'static str {
         settings::Ai::Fast => "Das Gehirn startet neu …",
         settings::Ai::Thorough => "Das Gehirn startet neu (Claude Sonnet) …",
         settings::Ai::Local => {
-            "Bildschirm und Planung bleiben auf dem PC; die Spracherkennung läuft weiter über die Cloud."
+            "Bildschirm und Planung bleiben auf dem PC. Für die Stimme im Menü „Spracherkennung auf diesem PC“ einschalten."
         }
         settings::Ai::Live => {
             "Sprechtaste oder „Hey Jarvis“ startet das Gespräch, nochmal drücken oder Esc Esc beendet es."
@@ -2714,13 +2796,7 @@ fn submit_voice(pcm: Vec<u8>, heard_freely: bool) {
     companion::set_mood(Mood::Thinking);
     std::thread::spawn(move || {
         let out = |s: String| post_box(main, WM_LINE, s);
-        let keys = keys();
-        let spec = audio::stt_spec(|n| keys.iter().any(|(m, _)| *m == n));
-        let heard = match (python(), spec) {
-            (Some(py), Some(spec)) => audio::transcribe(&py, brain_src().as_deref(), spec, TALK_LANGUAGE, &keys, &pcm),
-            _ => Err("Für Sprache fehlt ein DeepSeek- oder OpenAI-Schlüssel.".into()),
-        };
-        let heard = heard.map(without_wake_words);
+        let heard = hear(&pcm).map(without_wake_words);
         match heard {
             Ok(text) if !task::plausible_speech(&text) => {
                 if !heard_freely {
@@ -2785,13 +2861,7 @@ fn steer_voice(pcm: Vec<u8>, main: isize, heard_freely: bool) {
     append("verstehe die Korrektur …");
     std::thread::spawn(move || {
         let out = |s: String| post_box(main, WM_LINE, s);
-        let keys = keys();
-        let spec = audio::stt_spec(|n| keys.iter().any(|(m, _)| *m == n));
-        let heard = match (python(), spec) {
-            (Some(py), Some(spec)) => audio::transcribe(&py, brain_src().as_deref(), spec, TALK_LANGUAGE, &keys, &pcm),
-            _ => Err("Für Sprache fehlt ein DeepSeek- oder OpenAI-Schlüssel.".into()),
-        };
-        let heard = heard.map(without_wake_words);
+        let heard = hear(&pcm).map(without_wake_words);
         match heard {
             Ok(text) if !task::plausible_speech(&text) => {
                 if !heard_freely {
@@ -2988,6 +3058,7 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     restart_brain(h);
                 }
                 ID_UPDATES => settings::set_updates(!settings::updates_on()),
+                ID_LOCAL_STT => toggle_local_stt(h),
                 ID_INSTALL_UPDATE => install_update(h),
                 ID_QUIT => unsafe { PostQuitMessage(0) },
                 _ => {}
