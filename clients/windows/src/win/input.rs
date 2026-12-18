@@ -393,6 +393,17 @@ impl Input for WinInput {
         // calculator" pressed the Windows key, the Start menu came up, and
         // the turn stalled there (18.12.2026, headset test).
         if target.is_none() {
+            // A web address opens in the browser: "öffne YouTube" found no
+            // program, and searching by typing into the page asked at every
+            // space and Return (18.12.2026). A search address needs neither.
+            if let Some(url) = web_address(name) {
+                // In the browser in front, as a new tab ("in Chrome"); else the default one.
+                let front = super::apps::foreground_app().filter(|a| {
+                    ["chrome", "msedge", "firefox", "opera", "brave", "vivaldi"].contains(&a.to_lowercase().as_str())
+                });
+                super::apps::open_url(&url, front.as_deref())?;
+                return Ok("open-url");
+            }
             super::apps::open(name, std::time::Duration::from_secs(6))?;
             return Ok("open-launch");
         }
@@ -469,5 +480,57 @@ impl WinInput {
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
         Ok(names)
+    }
+}
+
+/// `name` as a web address to open, or None: http(s) addresses as they are,
+/// and a bare host with a dot and no spaces ("youtube.com/results?…").
+fn web_address(name: &str) -> Option<String> {
+    let n = name.trim();
+    let lower = n.to_ascii_lowercase();
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return (!n.contains(char::is_whitespace)).then(|| n.to_string());
+    }
+    let host = lower.split(['/', '?']).next().unwrap_or_default();
+    let looks_like_host = host.contains('.')
+        && !host.ends_with(".exe")
+        && !host.ends_with(".lnk")
+        && host
+            .split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && host
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()));
+    (looks_like_host && !n.contains(char::is_whitespace)).then(|| format!("https://{n}"))
+}
+
+#[cfg(test)]
+mod web_address_tests {
+    use super::web_address;
+
+    #[test]
+    fn addresses_open_in_the_browser_and_programs_do_not() {
+        assert_eq!(
+            web_address("https://www.youtube.com/results?search_query=coldplay+yellow").as_deref(),
+            Some("https://www.youtube.com/results?search_query=coldplay+yellow")
+        );
+        assert_eq!(web_address("youtube.com").as_deref(), Some("https://youtube.com"));
+        assert_eq!(
+            web_address("www.wetter.de/bremen").as_deref(),
+            Some("https://www.wetter.de/bremen")
+        );
+        for app in [
+            "Rechner",
+            "chrome",
+            "notepad.exe",
+            "Microsoft Edge",
+            "Outlook",
+            "app.lnk",
+            "1.5",
+            "C:\\x\\a.exe",
+        ] {
+            assert_eq!(web_address(app), None, "{app}");
+        }
     }
 }

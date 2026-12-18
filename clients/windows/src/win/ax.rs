@@ -285,7 +285,9 @@ impl WinAx {
         let classes: Vec<(isize, &str)> = classes.iter().map(|(h, c)| (*h, c.as_str())).collect();
         let mut above: Vec<[f64; 4]> = Vec::new();
         for hwnd in winlist::ax_windows(&classes) {
-            let Some(rect) = order.iter().find(|(h, _)| *h == hwnd).map(|(_, r)| *r) else { continue };
+            let Some(rect) = order.iter().find(|(h, _)| *h == hwnd).map(|(_, r)| *r) else {
+                continue;
+            };
             if above.iter().any(|a| covered(rect, *a) >= 0.85) {
                 continue;
             }

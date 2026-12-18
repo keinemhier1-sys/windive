@@ -187,7 +187,10 @@ pub fn known(name: &str) -> bool {
 /// Asks PowerShell's Get-StartApps for the first app whose name contains
 /// `name`, exact names first: slow (about a second), so only as the last try.
 fn store_app_id(name: &str) -> Option<String> {
-    let clean: String = name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '.').collect();
+    let clean: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '.')
+        .collect();
     let clean = clean.trim();
     if clean.len() < 2 {
         return None;
