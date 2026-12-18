@@ -38,6 +38,8 @@ pub enum Quick {
     },
     /// "Wie wird das Wetter (in Bremen)?"
     Weather(Option<String>),
+    /// "Wie wird das Wetter morgen (in Bremen)?": 1 morgen, 2 übermorgen.
+    WeatherDay(Option<String>, u8),
     ListAdd {
         list: String,
         items: Vec<String>,
@@ -211,6 +213,7 @@ pub fn parse(text: &str) -> Option<Quick> {
             items: items.iter().map(|i| as_said(text, i)).collect(),
         },
         Quick::Weather(Some(p)) => Quick::Weather(Some(as_said(text, &p))),
+        Quick::WeatherDay(Some(p), d) => Quick::WeatherDay(Some(as_said(text, &p)), d),
         Quick::Press(p) => Quick::Press(as_said(text, &p)),
         Quick::PointAt(p) => Quick::PointAt(as_said(text, &p)),
         q => q,
@@ -649,9 +652,38 @@ fn list(t: &str) -> Option<Quick> {
     (!items.is_empty() && what != before).then_some(Quick::ListAdd { list: name, items })
 }
 
-/// "wie wird das wetter", "wetter in bremen", "wie ist das wetter in köln"
+/// "wie wird das wetter", "wetter in bremen", "wie ist das wetter in köln",
+/// and with "morgen" or "übermorgen" anywhere in it the forecast for that
+/// day. Without it, "wie wird das wetter morgen" went to the model, which
+/// opened a weather site and set out to fill in its form (18.12.2026).
 fn weather(t: &str) -> Option<Quick> {
-    if !t.contains("wetter") || t.split(' ').count() > 8 {
+    if !t.contains("wetter") {
+        return None;
+    }
+    let words: Vec<&str> = t.split(' ').collect();
+    let day = if words.contains(&"übermorgen") {
+        2
+    } else if words.contains(&"morgen") {
+        1
+    } else {
+        0
+    };
+    if day > 0 {
+        let rest: Vec<&str> = words
+            .iter()
+            .copied()
+            .filter(|w| !matches!(*w, "morgen" | "übermorgen" | "früh" | "am" | "für"))
+            .collect();
+        return match weather_now(&rest.join(" "))? {
+            Quick::Weather(p) => Some(Quick::WeatherDay(p, day)),
+            _ => None,
+        };
+    }
+    weather_now(t)
+}
+
+fn weather_now(t: &str) -> Option<Quick> {
+    if t.split(' ').count() > 8 {
         return None;
     }
     let lead = [
@@ -973,6 +1005,14 @@ mod tests {
     #[test]
     fn weather_lists_and_more() {
         assert_eq!(parse("Wie wird das Wetter?"), Some(Weather(None)));
+        assert_eq!(parse("Wie wird das Wetter morgen?"), Some(WeatherDay(None, 1)));
+        assert_eq!(parse("Wie wird morgen das Wetter"), Some(WeatherDay(None, 1)));
+        assert_eq!(parse("Wetter übermorgen"), Some(WeatherDay(None, 2)));
+        assert_eq!(
+            parse("Wie wird das Wetter morgen in Bremen"),
+            Some(WeatherDay(Some("Bremen".into()), 1))
+        );
+        assert_eq!(parse("Öffne die Wetter-App morgen"), None);
         assert_eq!(
             parse("Wie ist das Wetter in Bremen"),
             Some(Weather(Some("Bremen".into())))

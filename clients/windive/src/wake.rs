@@ -23,8 +23,11 @@ const SCRIPT: &str = include_str!("py/wake.py");
 /// Louder than this (percent of full scale) in a 50 ms poll counts as
 /// speech after the wake word.
 const SPEECH_PEAK: u32 = 6;
-/// The request is over after this much quiet following speech.
-const PAUSE: Duration = Duration::from_millis(1300);
+/// The request is over after this much quiet following speech. 1.3 s cut
+/// a thinking pause: "Erinnere mich in zehn Minuten … an den Tee" became a
+/// reminder without the tea (18.12.2026, headset test). People pause for
+/// about two seconds mid-sentence; past that they are done.
+const PAUSE: Duration = Duration::from_millis(2400);
 /// Conversation mode: this loud (percent) in two polls in a row starts a
 /// request without the wake word. A little above SPEECH_PEAK: a single
 /// click or a far-away voice should not.
@@ -33,7 +36,9 @@ const FOLLOW_PEAK: u32 = 8;
 const PRE_ROLL_BYTES: usize = audio::RATE as usize * 2 * 2 / 5; // 0.4 s
 /// Nothing said after the wake word: give up.
 const NO_SPEECH: Duration = Duration::from_secs(5);
-const LONGEST: Duration = Duration::from_secs(15);
+/// The longest request after the wake word. 15 s cut a detailed request
+/// in the middle (18.12.2026); push to talk allows 120 s.
+const LONGEST: Duration = Duration::from_secs(60);
 /// The background sound: the 20th percentile of the last 2 s of 50 ms
 /// peaks (the pauses between words, or a video under them). Speech must
 /// be this many times louder. With a YouTube video playing, "louder than
@@ -41,6 +46,12 @@ const LONGEST: Duration = Duration::from_secs(15);
 /// video's words along (17.12.2026).
 const FLOOR_POLLS: usize = 40;
 const OVER_FLOOR: u32 = 2;
+
+/// Whether a capture after the wake word is over: a pause after speech,
+/// nothing said at all, or the longest request reached.
+fn capture_done(spoke: bool, running: Duration, quiet: Duration) -> bool {
+    (if spoke { quiet >= PAUSE } else { running >= NO_SPEECH }) || running >= LONGEST
+}
 
 /// The background level in percent from recent poll peaks (see FLOOR_POLLS).
 fn floor_of(peaks: &std::collections::VecDeque<u32>) -> u32 {
@@ -182,6 +193,11 @@ struct Capture {
     since: Instant,
     spoke: Option<Instant>,
     quiet_since: Instant,
+    /// The speech level, fixed when the capture began. Measured on, the
+    /// background level took in the user's own voice: after a few seconds
+    /// of talking their speech counted as quiet and a long request ended
+    /// in the middle (18.12.2026).
+    speech: u32,
 }
 
 /// The always-open microphone (UI thread only, like `audio::Recorder`).
@@ -253,6 +269,7 @@ impl Ear {
             since: now,
             spoke: None,
             quiet_since: now,
+            speech: self.speech_level(),
         });
     }
 
@@ -283,16 +300,22 @@ impl Ear {
         self.rec.stalled()
     }
 
+    /// Louder than this (percent) counts as speech, over the background now.
+    fn speech_level(&self) -> u32 {
+        SPEECH_PEAK.max(floor_of(&self.peaks) * OVER_FLOOR)
+    }
+
     pub fn poll(&mut self) -> Option<Vec<u8>> {
         self.rec.poll();
         let fresh = std::mem::take(&mut self.rec.pcm);
-        if !fresh.is_empty() {
+        if !fresh.is_empty() && self.capture.is_none() {
+            // The background is measured between requests only (Capture::speech).
             if self.peaks.len() >= FLOOR_POLLS {
                 self.peaks.pop_front();
             }
             self.peaks.push_back(audio::peak_percent(&fresh));
         }
-        let speech = SPEECH_PEAK.max(floor_of(&self.peaks) * OVER_FLOOR);
+        let level = self.speech_level();
         let Some(c) = self.capture.as_mut() else {
             let started = self.follow_start(&fresh);
             if let Some(tx) = &self.tx
@@ -307,20 +330,18 @@ impl Ear {
                     since: now,
                     spoke: Some(now),
                     quiet_since: now,
+                    speech: level,
                 });
             }
             return None;
         };
         let now = Instant::now();
-        if audio::peak_percent(&fresh) >= speech {
+        if audio::peak_percent(&fresh) >= c.speech {
             c.spoke.get_or_insert(now);
             c.quiet_since = now;
         }
         c.pcm.extend_from_slice(&fresh);
-        let done = match c.spoke {
-            Some(_) => now - c.quiet_since >= PAUSE,
-            None => now - c.since >= NO_SPEECH,
-        } || now - c.since >= LONGEST;
+        let done = capture_done(c.spoke.is_some(), now - c.since, now - c.quiet_since);
         if !done {
             return None;
         }
@@ -391,5 +412,27 @@ mod python_tag_tests {
         let tag = super::python_tag(&dir.join("python.exe"));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(tag.as_deref(), Some("cp313"));
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::capture_done;
+    use std::time::Duration;
+
+    const S: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn a_thinking_pause_and_a_long_request_do_not_end_it() {
+        // "Erinnere mich in zehn Minuten … (2 s) … an den Tee": still listening.
+        assert!(!capture_done(true, S(4_000), S(2_000)));
+        // A detailed 20 s request, quiet only between words.
+        assert!(!capture_done(true, S(20_000), S(400)));
+        // Done once the speaker stops, or at the limit.
+        assert!(capture_done(true, S(6_000), S(2_500)));
+        assert!(capture_done(true, S(60_000), S(0)));
+        // Nothing said after the wake word.
+        assert!(!capture_done(false, S(3_000), S(3_000)));
+        assert!(capture_done(false, S(5_000), S(5_000)));
     }
 }

@@ -1915,6 +1915,10 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
             Some(w) => say(&w),
             None => out("Das Wetter ließ sich gerade nicht abrufen (keine Verbindung zu wttr.in?).".into()),
         },
+        WeatherDay(place, day) => match forecast(place.as_deref(), day) {
+            Some(w) => say(&w),
+            None => out("Die Vorhersage ließ sich gerade nicht abrufen (keine Verbindung zu wttr.in?).".into()),
+        },
         ListAdd { list, items } => {
             let mut have = read_list(&list);
             let mut added = Vec::new();
@@ -2084,10 +2088,8 @@ fn write_list(list: &str, items: &[String]) {
     }
 }
 
-/// The weather from wttr.in (no key; the place, or without one the
-/// location of the internet connection, goes there).
-fn weather(place: Option<&str>) -> Option<String> {
-    let enc: String = place
+fn url_part(place: Option<&str>) -> String {
+    place
         .unwrap_or("")
         .bytes()
         .map(|b| {
@@ -2097,7 +2099,74 @@ fn weather(place: Option<&str>) -> Option<String> {
                 format!("%{b:02X}")
             }
         })
-        .collect();
+        .collect()
+}
+
+/// The forecast for `day` days ahead (1 morgen, 2 übermorgen) from wttr.in's
+/// JSON: "Bremen morgen: Örtlich Regen, 6 bis 9 Grad, Regen bis 48 Prozent".
+fn forecast(place: Option<&str>, day: u8) -> Option<String> {
+    let mut cmd = Command::new("curl.exe");
+    cmd.args(["-s", "-f", "-m", "10", "-G"])
+        .args(["--data-urlencode", "format=j1"])
+        .args(["--data-urlencode", "lang=de"])
+        .arg(format!("https://wttr.in/{}", url_part(place)));
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let o = cmd.output().ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    forecast_text(&String::from_utf8_lossy(&o.stdout), day)
+}
+
+fn forecast_text(json: &str, day: u8) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let w = v.get("weather")?.get(usize::from(day))?;
+    let area = v
+        .pointer("/nearest_area/0/areaName/0/value")
+        .and_then(|a| a.as_str())
+        .unwrap_or("");
+    let hourly = w.get("hourly")?.as_array()?;
+    // Midday, else the middle of the day's entries.
+    let noon = hourly
+        .iter()
+        .find(|h| h.get("time").and_then(|t| t.as_str()) == Some("1200"))
+        .or_else(|| hourly.get(hourly.len() / 2))?;
+    let sky = noon
+        .pointer("/lang_de/0/value")
+        .or_else(|| noon.pointer("/weatherDesc/0/value"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .trim();
+    let num = |k: &str| w.get(k).and_then(|x| x.as_str()).map(str::to_string);
+    let (low, high) = (num("mintempC")?, num("maxtempC")?);
+    let rain = hourly
+        .iter()
+        .filter_map(|h| h.get("chanceofrain")?.as_str()?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    let when = if day == 2 { "übermorgen" } else { "morgen" };
+    let mut out = if area.is_empty() {
+        format!("{when}: ")
+    } else {
+        format!("{area} {when}: ")
+    };
+    if !sky.is_empty() {
+        out.push_str(&format!("{sky}, "));
+    }
+    out.push_str(&format!("{low} bis {high} Grad"));
+    if rain >= 20 {
+        out.push_str(&format!(", Regen bis {rain} Prozent"));
+    }
+    Some(out)
+}
+
+/// The weather from wttr.in (no key; the place, or without one the
+/// location of the internet connection, goes there).
+fn weather(place: Option<&str>) -> Option<String> {
+    let enc = url_part(place);
     let mut cmd = Command::new("curl.exe");
     cmd.args(["-s", "-f", "-m", "10", "-G"])
         // ASCII only: curl.exe gets its arguments in the ANSI code page, and
@@ -3490,6 +3559,18 @@ unsafe extern "system" fn input_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, 
 
 #[cfg(test)]
 mod weather_tests {
+    #[test]
+    fn the_forecast_reads_well() {
+        let json = r#"{"nearest_area":[{"areaName":[{"value":"Bremen"}]}],"weather":[{},
+            {"mintempC":"6","maxtempC":"9","hourly":[{"time":"900","chanceofrain":"10"},
+            {"time":"1200","chanceofrain":"48","lang_de":[{"value":"Örtlich Regen"}]}]}]}"#;
+        assert_eq!(
+            super::forecast_text(json, 1).as_deref(),
+            Some("Bremen morgen: Örtlich Regen, 6 bis 9 Grad, Regen bis 48 Prozent")
+        );
+        assert_eq!(super::forecast_text(json, 2), None);
+    }
+
     #[test]
     fn weather_reads_well() {
         assert_eq!(

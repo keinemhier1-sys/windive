@@ -1382,16 +1382,17 @@ dependencies = [
 
 [[package]]
 name = "windive"
-version = "0.9.7"
+version = "0.9.8"
 dependencies = [
  "freefall-client-core",
  "freefall-windows",
+ "serde_json",
  "windows",
 ]
 
 [[package]]
 name = "windive-setup"
-version = "0.9.7"
+version = "0.9.8"
 dependencies = [
  "windows",
 ]

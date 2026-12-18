@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9.8** | Nach dem Startwort darfst du nachdenken und bis zu einer Minute reden; „Wie wird das Wetter morgen?“ antwortet mit der Vorhersage statt eine Webseite zu öffnen |
 | **0.9.7** | Startwort und lokale Spracherkennung laufen weiter, wenn ein Update ein neueres Python mitbringt: ihre Pakete richten sich selbst neu ein |
 | **0.9.6** | Enter in der deutschen Adressleiste von Chrome und Edge fragt nicht mehr nach |
 | **0.9.5** | Live öffnet Webseiten und Suchen direkt per Adresse („suche auf YouTube nach …“), im Browser, der vorn ist, ohne Tippen und ohne Rückfrage bei jedem Schritt |
