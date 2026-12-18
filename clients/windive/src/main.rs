@@ -29,6 +29,8 @@ mod ink;
 mod install;
 #[cfg(windows)]
 mod nav;
+#[cfg(windows)]
+mod press;
 mod quick;
 #[cfg(windows)]
 mod panel;

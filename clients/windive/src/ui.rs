@@ -1354,8 +1354,9 @@ fn start_text_task(text: String) {
 /// One task on a worker thread: open the app if asked, bind to the target,
 /// run the Freefall client, report each line.
 fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(String)) {
-    if let Some(q) = crate::quick::parse(text) {
-        quick(q, mode, target, out);
+    if let Some(q) = crate::quick::parse(text)
+        && quick(q, mode, target.clone(), out)
+    {
         return;
     }
     *LAST_TASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_string());
@@ -1588,10 +1589,12 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
 }
 
 /// "Es ist 14:05 Uhr, Donnerstag, 17. Dezember 2026."
-/// Carries out a quick command (quick.rs): no model, no screen.
-fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn Fn(String)) {
+/// Carries out a quick command (quick.rs): no model, no screen. False when
+/// it could not (no button of that name): the request goes to the model.
+fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn Fn(String)) -> bool {
     use crate::act;
     use crate::quick::Quick::*;
+    let is_point = matches!(q, PointAt(_));
     let say = |t: &str| {
         if settings::speak_on() {
             crate::speak::say(t);
@@ -1736,7 +1739,94 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
                 out("Die Lautstärke ließ sich nicht setzen.".into());
             }
         }
+        Press(name) | PointAt(name) => {
+            if mode == Mode::DryRun {
+                out(format!("(Probe) Würde „{name}“ {}.", if is_point { "zeigen" } else { "klicken" }));
+                return true;
+            }
+            let point = is_point || mode == Mode::Guide;
+            let started = std::time::Instant::now();
+            let typed_here = popup_in_front();
+            let found = crate::press::press(&name, point, &ask_click);
+            if typed_here {
+                // Typed in the task window: the next line goes there too, not
+                // into the app that took the focus with the click (the
+                // calculator got "Klick auf Mal" and its Enter, 18.12.2026).
+                std::thread::sleep(Duration::from_millis(150));
+                post_command(ID_SHOW);
+            }
+            match found {
+                crate::press::Found::Done(c) => {
+                    let ms = started.elapsed().as_millis();
+                    out(if point {
+                        format!("👉 {} (eingerahmt, {ms} ms).", show_name(&c.name))
+                    } else {
+                        format!("✓ {} geklickt ({ms} ms, ohne KI).", show_name(&c.name))
+                    });
+                }
+                crate::press::Found::Risky(c) => out(format!("Nicht geklickt: „{}“ (abgelehnt).", c.name)),
+                // Not a button there: the model looks at the screen.
+                crate::press::Found::NotFound => return false,
+            }
+        }
+        ShowNumbers => {
+            let n = crate::press::number();
+            if n == 0 {
+                out("Im Fenster vorne habe ich nichts zum Anklicken gefunden.".into());
+            } else {
+                out(format!("{n} Nummern gezeigt. Sag „Klick 3“ (oder die Nummer, die du willst)."));
+            }
+        }
+        HideNumbers => {
+            crate::press::clear_numbers();
+            out("Nummern ausgeblendet.".into());
+        }
+        PressNumber(n) => {
+            if mode == Mode::DryRun {
+                out(format!("(Probe) Würde Nummer {n} klicken."));
+                return true;
+            }
+            let typed_here = popup_in_front();
+            let found = crate::press::press_number(n, &ask_click);
+            if typed_here {
+                std::thread::sleep(Duration::from_millis(150));
+                post_command(ID_SHOW);
+            }
+            match found {
+                crate::press::Found::Done(c) => out(format!("✓ {n}: {} geklickt.", show_name(&c.name))),
+                crate::press::Found::Risky(c) => out(format!("Nicht geklickt: „{}“ (abgelehnt).", c.name)),
+                crate::press::Found::NotFound => out(format!("Nummer {n} gibt es nicht. Erst „Nummern zeigen“.")),
+            }
+        }
     }
+    true
+}
+
+fn popup_in_front() -> bool {
+    // SAFETY: plain window query.
+    unsafe { GetForegroundWindow() == hwnd(state().popup) }
+}
+
+fn post_command(id: usize) {
+    // SAFETY: plain post to the main window.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd(state().main)), WM_COMMAND, WPARAM(id), LPARAM(0));
+    }
+}
+
+/// A risky button pressed without the model: the same yes as the model's
+/// gate asks.
+fn ask_click(name: &str) -> bool {
+    confirm(&freefall_client_core::protocol::ConfirmRequest {
+        confirm_id: "local".into(),
+        cmd_id: None,
+        summary: format!("click \"{name}\""),
+        countdown_s: 0.0,
+    })
+}
+
+fn show_name(name: &str) -> String {
+    if name.is_empty() { "Unbenanntes Element".into() } else { format!("„{name}“") }
 }
 
 fn list_path(list: &str) -> Option<std::path::PathBuf> {
@@ -2412,6 +2502,7 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             LRESULT(0)
         }
         WM_TIMER if wp.0 == TIMER_FOREGROUND => {
+            crate::press::note_foreground();
             if let Some(app) = apps::foreground_app() {
                 state().last_app = Some(app);
             }

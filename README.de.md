@@ -74,6 +74,8 @@ Das Gehirn (Python) ist im Setup enthalten, du musst nichts weiter installieren.
 | „Wie ist das Wetter in Bremen?“ | fragt wttr.in und liest es vor |
 | „Setz Milch und Eier auf die Einkaufsliste“ / „Was steht auf der Einkaufsliste?“ | führt Listen, liest sie vor |
 | „Lautstärke auf 30“, „Mach einen Screenshot“, „Sperre den Bildschirm“ | direkt erledigt |
+| „Klick auf Speichern“, „Zeig auf Suchen“ | findet den Knopf über Windows selbst und drückt ihn in unter 0,1 s, ohne Screenshot und ohne KI |
+| „Nummern zeigen“ → „Klick 12“ | nummeriert alle Bedienelemente, Auswahl per Zahl |
 | „Neue Mails?“ | liest Absender und Betreff der ungelesenen vor |
 | „Danke“ | beendet das Gespräch |
 

@@ -77,6 +77,8 @@ The interface is in German for now. English labels are welcome as a contribution
 | "What's the weather in Bremen?" | asks wttr.in and reads it out |
 | "Put milk and eggs on the shopping list" | keeps lists you can have read out |
 | "Volume to 30", "take a screenshot", "lock the screen" | done directly |
+| "Click Save", "point to Search" | finds the button through Windows UI Automation and presses it in under 0.1 s, no screenshot, no model |
+| "Show numbers" → "click 12" | numbers every control on screen; pick one by number |
 | "Any new mail?" | reads out sender and subject of the unread mails |
 
 ## Build from source

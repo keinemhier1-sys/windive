@@ -35,9 +35,19 @@ pub enum Quick {
     Lock,
     /// "Lautstärke auf 30": the master volume in percent.
     VolumeSet(u32),
+    /// "Klick auf Speichern": a control by name in the window in front.
+    Press(String),
+    /// "Zeig auf Suchen", "wo ist Speichern": drawn, not pressed.
+    PointAt(String),
+    ShowNumbers,
+    HideNumbers,
+    /// "Klick 3" after "Nummern zeigen".
+    PressNumber(usize),
 }
 
-fn norm(text: &str) -> String {
+/// Lower case, words only, politeness at the start gone, but nothing cut
+/// at the end: "klick auf mal" keeps its "mal".
+fn norm_keep(text: &str) -> String {
     let t: String = text
         .to_lowercase()
         .chars()
@@ -49,6 +59,12 @@ fn norm(text: &str) -> String {
     for lead in ["bitte ", "windive ", "windy ", "mach ", "kannst du ", "könntest du "] {
         t = t.strip_prefix(lead).unwrap_or(t);
     }
+    t.trim().to_string()
+}
+
+fn norm(text: &str) -> String {
+    let k = norm_keep(text);
+    let mut t = k.as_str();
     for tail in [" bitte", " mal", " machen"] {
         t = t.strip_suffix(tail).unwrap_or(t);
     }
@@ -158,6 +174,8 @@ pub fn parse(text: &str) -> Option<Quick> {
         Quick::RemindAt { hour, minute, what } => Quick::RemindAt { hour, minute, what: own_words(text, &what) },
         Quick::ListAdd { list, items } => Quick::ListAdd { list, items: items.iter().map(|i| as_said(text, i)).collect() },
         Quick::Weather(Some(p)) => Quick::Weather(Some(as_said(text, &p))),
+        Quick::Press(p) => Quick::Press(as_said(text, &p)),
+        Quick::PointAt(p) => Quick::PointAt(as_said(text, &p)),
         q => q,
     })
 }
@@ -176,6 +194,9 @@ fn parse_words(text: &str) -> Option<Quick> {
     }
     let t = norm(text);
     let t = t.as_str();
+    if let Some(q) = press(norm_keep(text).trim_end_matches(" bitte")) {
+        return Some(q);
+    }
     if let Some(q) = weather(t).or_else(|| list(t)) {
         return Some(q);
     }
@@ -341,6 +362,43 @@ fn clock(time: &str, tail: &[&str]) -> Option<(u32, u32, usize)> {
     let m = tail.get(1).and_then(|w| w.parse::<u32>().ok());
     let used = 1 + usize::from(m.is_some());
     (h < 24 && m.unwrap_or(0) < 60).then_some((h, m.unwrap_or(0), used))
+}
+
+/// "klick auf den speichern knopf", "drück ok", "klick 3", "nummern zeigen"
+fn press(t: &str) -> Option<Quick> {
+    if any(t, &["nummern zeigen", "zeig nummern", "zeige nummern", "zeig die nummern", "zeige die nummern", "nummern", "nummern an", "show numbers"]) {
+        return Some(Quick::ShowNumbers);
+    }
+    if any(t, &["nummern aus", "nummern weg", "keine nummern", "nummern ausblenden", "hide numbers"]) {
+        return Some(Quick::HideNumbers);
+    }
+    const CLICK: &[&str] = &[
+        "klick mal auf ", "klicke mal auf ", "drück mal auf ", "drück mal ", "drücke mal ",
+        "klick auf ", "klicke auf ", "klick ", "klicke ", "drück auf ", "drücke auf ", "drück ", "drücke ",
+        "tippe auf ", "tipp auf ", "nummer ", "click on ", "click ", "press ", "wähle ", "klicken auf ",
+    ];
+    const POINT: [&str; 6] = ["zeig auf ", "zeige auf ", "wo ist ", "wo ist der ", "wo ist die ", "point to "];
+    let (rest, point) = if let Some(r) = POINT.iter().find_map(|p| t.strip_prefix(p)) {
+        (r, true)
+    } else {
+        (CLICK.iter().find_map(|p| t.strip_prefix(p))?, false)
+    };
+    let mut r = rest.trim();
+    for a in ["den ", "die ", "das ", "dem ", "der ", "auf ", "the "] {
+        r = r.strip_prefix(a).unwrap_or(r);
+    }
+    for s in [" knopf", " button", " schaltfläche", " taste", " link", " feld", " reiter"] {
+        r = r.strip_suffix(s).unwrap_or(r);
+    }
+    if let Ok(n) = r.parse::<usize>() {
+        return (!point && n > 0).then_some(Quick::PressNumber(n));
+    }
+    // A whole sentence ("klick auf den ersten treffer und kauf ihn") is a
+    // task for the model, not a button name.
+    if r.is_empty() || r.split(' ').count() > 4 || r.contains(" und ") {
+        return None;
+    }
+    Some(if point { Quick::PointAt(r.to_string()) } else { Quick::Press(r.to_string()) })
 }
 
 const LISTS: [(&str, &str); 6] = [
@@ -684,6 +742,19 @@ mod tests {
         assert_eq!(parse("Sperre den Bildschirm"), Some(Lock));
         assert_eq!(parse("Lautstärke auf 30 Prozent"), Some(VolumeSet(30)));
         assert_eq!(parse("Lautstärke auf zwanzig"), Some(VolumeSet(20)));
+    }
+
+    #[test]
+    fn buttons_by_name_and_number() {
+        assert_eq!(parse("Klick auf Speichern"), Some(Press("Speichern".into())));
+        assert_eq!(parse("Drück den OK-Knopf"), Some(Press("OK".into())));
+        assert_eq!(parse("Zeig auf Suchen"), Some(PointAt("Suchen".into())));
+        assert_eq!(parse("Nummern zeigen"), Some(ShowNumbers));
+        assert_eq!(parse("Klick 3"), Some(PressNumber(3)));
+        assert_eq!(parse("Nummer 12"), Some(PressNumber(12)));
+        assert_eq!(parse("Klick auf Mal"), Some(Press("Mal".into())));
+        assert_eq!(parse("Klick mal auf Speichern"), Some(Press("Speichern".into())));
+        assert_eq!(parse("klick auf das erste Produkt und leg es in den Warenkorb"), None);
     }
 
     #[test]

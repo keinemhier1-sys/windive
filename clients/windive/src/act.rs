@@ -31,6 +31,30 @@ pub fn set_volume(percent: u32) -> bool {
     }
 }
 
+/// A left click at screen point (x, y); the pointer goes back to where
+/// the user had it.
+pub fn click_at(x: i32, y: i32) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+    let mouse = |flags| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+        },
+    };
+    // SAFETY: pointer calls and fully initialised INPUT records.
+    unsafe {
+        let mut was = POINT::default();
+        let _ = GetCursorPos(&mut was);
+        let _ = SetCursorPos(x, y);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        send(&[mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)]);
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let _ = SetCursorPos(was.x, was.y);
+    }
+}
+
 pub fn lock() {
     // SAFETY: plain call.
     unsafe {
