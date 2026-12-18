@@ -114,6 +114,50 @@ fn send(inputs: &[INPUT]) {
     }
 }
 
+/// Emergency release: every modifier key and mouse button that Windows
+/// reports as down goes up. For logoff, shutdown, a crash and quitting,
+/// when the session that pressed them never gets to let go (the Freefall
+/// Windows preview releases on console close for the same reason). Keys the
+/// user holds go up too, which is right in those moments.
+pub fn let_go_everything() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEUP,
+        MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
+    };
+    // SAFETY: a plain state query.
+    let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000 != 0;
+    let mut v: Vec<INPUT> = [0xA0u16, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C, 0x10, 0x11, 0x12]
+        .into_iter()
+        .filter(|k| down(*k))
+        .map(|k| input(k, 0, KEYEVENTF_KEYUP))
+        .collect();
+    let mouse = |flags: MOUSE_EVENT_FLAGS| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    for (vk, up) in [
+        (0x01u16, MOUSEEVENTF_LEFTUP),
+        (0x02, MOUSEEVENTF_RIGHTUP),
+        (0x04, MOUSEEVENTF_MIDDLEUP),
+    ] {
+        if down(vk) {
+            v.push(mouse(up));
+        }
+    }
+    if !v.is_empty() {
+        send(&v);
+    }
+}
+
 /// Press and release `keys` together (`[VK_LWIN, b'D']`), in order down,
 /// reversed up.
 pub fn combo(keys: &[u16]) {
@@ -207,4 +251,22 @@ pub fn selection() -> Option<String> {
     }
     set_clipboard(before.as_deref().unwrap_or(""));
     got
+}
+
+#[cfg(test)]
+mod let_go_tests {
+    /// Presses Left Shift for real and lets go: `cargo test -- --ignored`.
+    #[test]
+    #[ignore = "presses a real key on this desktop"]
+    fn a_pressed_shift_goes_up() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        // SAFETY: plain state queries.
+        let down = || unsafe { GetAsyncKeyState(0xA0) } as u16 & 0x8000 != 0;
+        super::send(&[super::input(0xA0, 0, super::KEYBD_EVENT_FLAGS(0))]);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(down(), "Shift did not go down");
+        super::let_go_everything();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!down(), "Shift stayed down");
+    }
 }

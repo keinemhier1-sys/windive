@@ -67,6 +67,12 @@ fn main() {
     if args.iter().any(|a| a == "--uninstall") {
         std::process::exit(install::uninstall());
     }
+    // A crash in any thread must not leave a key or button pressed.
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        act::let_go_everything();
+        default(info);
+    }));
     ui::run();
 }
 

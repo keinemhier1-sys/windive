@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9.3** | Härtung: 12 Windows-Korrekturen aus der Freefall-Community, PowerShell-Verpackungen schleichen nicht mehr an der Sperrliste vorbei, Tasten und Maustasten werden bei Beenden, Abmelden und Absturz losgelassen |
 | **0.9** | Spracherkennung auf diesem PC (Parakeet v3, offline, einmalig 640 MB): etwa 0,2 s pro Satz, ohne Schlüssel, nichts verlässt den PC. Live sucht selbst bei Google und sieht immer den ganzen Bildschirm; „Stopp“ oder „Tschüss“ beendet es |
 | **0.8** | Umrechnen, Datum und Kalenderwoche, Fenster andocken und wechseln, Timer anzeigen und löschen, Zwischenablage vorlesen |
 | **0.7** | KI-Modus zur Wahl: Schnell, Gründlich, Lokal (Ollama), Live (Gemini Live / OpenAI Realtime) |

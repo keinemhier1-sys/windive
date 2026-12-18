@@ -1392,7 +1392,11 @@ fn submit() {
             let _ = SetWindowTextW(input, w!(""));
         }
         append(&format!("> {text}"));
-        steer(if task::ends_live(&text) { Steer::Stop } else { Steer::Say(text) });
+        steer(if task::ends_live(&text) {
+            Steer::Stop
+        } else {
+            Steer::Say(text)
+        });
         return;
     }
     if state().busy {
@@ -2945,6 +2949,13 @@ fn drive_consent() -> bool {
 
 unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        // Logoff or shutdown: nothing may stay pressed in the next session.
+        WM_ENDSESSION => {
+            if wp.0 != 0 {
+                crate::act::let_go_everything();
+            }
+            LRESULT(0)
+        }
         WM_TRAY => {
             match (lp.0 as u32) & 0xFFFF {
                 WM_LBUTTONUP => show_popup(),
@@ -3076,7 +3087,10 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 ID_UPDATES => settings::set_updates(!settings::updates_on()),
                 ID_LOCAL_STT => toggle_local_stt(h),
                 ID_INSTALL_UPDATE => install_update(h),
-                ID_QUIT => unsafe { PostQuitMessage(0) },
+                ID_QUIT => {
+                    crate::act::let_go_everything();
+                    unsafe { PostQuitMessage(0) }
+                }
                 _ => {}
             }
             LRESULT(0)

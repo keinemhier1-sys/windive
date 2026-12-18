@@ -382,7 +382,13 @@ def _checked(key: str, current: Any, value: Any) -> Any:
     elif isinstance(current, float):
         expected, ok = "a number", isinstance(value, (int, float)) and not isinstance(value, bool)
         if ok:
-            value = float(value)
+            try:
+                value = float(value)
+            except OverflowError:
+                expected, ok = "a finite number", False
+            else:
+                if not math.isfinite(value):
+                    expected, ok = "a finite number", False
     elif isinstance(current, str):
         expected, ok = "a string", isinstance(value, str)
     elif isinstance(current, list):
@@ -438,9 +444,19 @@ def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
     return applied
 
 
+_BOOL_TRUE = frozenset({"1", "true", "yes", "on"})
+_BOOL_FALSE = frozenset({"0", "false", "no", "off"})
+
+
 def _coerce(current: Any, raw: str, env: str = "") -> Any:
     if isinstance(current, bool):
-        return raw.lower() in {"1", "true", "yes", "on"}
+        norm = raw.strip().lower()
+        if norm in _BOOL_TRUE:
+            return True
+        if norm in _BOOL_FALSE:
+            return False
+        name = env or "value"
+        raise ConfigError(f"{name} must be a boolean (true/false/1/0/yes/no/on/off), got {raw!r}")
     if isinstance(current, int):
         try:
             return int(raw)

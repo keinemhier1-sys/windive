@@ -379,13 +379,13 @@ def windows_deny_v1(text: str) -> bool:
 # through reg add, Set-ItemProperty or New-ItemProperty, its WMI or CIM class
 # MSFT_MpPreference, and stopping or reconfiguring its service WinDefend.
 WINDOWS_ASK_TEXT = re.compile(
-    r"\b(?:set|add)-mppreference\b"
-    r"|\breg(?:\.exe)?\s++add\b[^;&|\r\n]*windows\s*+defender"
-    r"|\b(?:set|new)-itemproperty\b[^;&|\r\n]*windows\s*+defender"
-    r"|\bmsft_mppreference\b"
-    r"|\bsc(?:\.exe)?\s++(?:stop|config|delete)\s++windefend\b"
-    r"|\b(?:stop|set|suspend)-service\b[^;&|\r\n]*\bwindefend\b"
-    r"|\bnet(?:\.exe)?\s++stop\s++windefend\b",
+    r'''\b(?:set|add)-mppreference\b'''
+    r'''|\breg(?:\.exe)?["']?\s++add\b[^;&|\r\n]*windows\s*+defender'''
+    r'''|\b(?:set|new)-itemproperty\b[^;&|\r\n]*windows\s*+defender'''
+    r'''|\bmsft_mppreference\b'''
+    r'''|\bsc(?:\.exe)?["']?\s++(?:["']?\\\\[^\s"'&|;]++["']?\s++)?(?:stop|config|delete)\s++["']?(?:windefend|windows\s++defender\s++antivirus\s++service)\b'''
+    r'''|\b(?:(?:stop|set|suspend)-service|spsv)\b[^;&|\r\n]*\b(?:windefend|windows\s++defender\s++antivirus\s++service)\b'''
+    r'''|\bnet1?(?:\.exe)?["']?\s++stop\s++(?:/y(?:es)?\s++)*+["']?(?:windefend|windows\s++defender\s++antivirus\s++service)\b''',
     re.I,
 )
 DEFENDER_REASON = "changes Microsoft Defender's protection"
@@ -492,14 +492,37 @@ _CARET = re.compile(r"(?<![\"'/])\^")
 _CMD_QUOTE_CARET = re.compile(r"(/[cCkK]\s*+\")\^")
 
 
+# PowerShell wrappers around a command name (Windive, 18.12.2026; the
+# Freefall Windows community preview closes the same holes): a quoted path,
+# whose closing quote hid `reg.exe" delete` from the pattern, the call and
+# dot-source operators, strings glued with +, and parentheses around one
+# word. _unwrap takes them off so the same pattern reads the bare command.
+# Each pattern scans forward without nested repetition, so it stays linear.
+_QUOTED_NAME = re.compile(r"""(["'])(?:[^"'\r\n]*[\\/])?([\w.-]+)\1""")
+_GLUE = re.compile(r"""["']\s*+\+\s*+["']""")
+_ONE_WORD_PARENS = re.compile(r"\(\s*+([\w.-]+)\s*+\)")
+_CALL_OPERATOR = re.compile(r"(?:^|(?<=[\s;|({]))[&.](?=\s)")
+
+
+def _unwrap(text: str) -> str:
+    t = _GLUE.sub("", text)
+    t = _QUOTED_NAME.sub(r"\2", t)
+    t = _ONE_WORD_PARENS.sub(r"\1", t)
+    return _CALL_OPERATOR.sub(" ", t)
+
+
 def windows_deny(text: str) -> bool:
     """WINDOWS_DENY_TEXT on the raw text, and again without cmd.exe's ^
     escapes, as the Unix check drops a backslash before a letter, and the
     same without invisible marks (_windows_search); or main's start-anywhere
-    reading (WINDOWS_DENY_TEXT_ANYWHERE) unless start sits in prose."""
-    return _windows_search(WINDOWS_DENY_TEXT, text) or (
-        _windows_search(WINDOWS_DENY_TEXT_ANYWHERE, text) and not prose_start(text)
-    )
+    reading (WINDOWS_DENY_TEXT_ANYWHERE) unless start sits in prose. Then
+    all of it once more without PowerShell's wrappers (_unwrap)."""
+    for t in (text, _unwrap(text)):
+        if _windows_search(WINDOWS_DENY_TEXT, t) or (
+            _windows_search(WINDOWS_DENY_TEXT_ANYWHERE, t) and not prose_start(t)
+        ):
+            return True
+    return False
 
 
 # Characters that type as Return: line feed and carriage return, Enter

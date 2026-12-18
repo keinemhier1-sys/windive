@@ -232,6 +232,7 @@ fn covered(r: [f64; 4], by: [f64; 4]) -> f64 {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     #[test]
     fn a_window_under_another_of_the_same_size_is_covered() {
