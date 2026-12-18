@@ -275,6 +275,20 @@ pub struct ClientState {
     pub pointer: Point,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
+    /// The element with keyboard focus, for the safety gate: a space or
+    /// Return on a focused Send button sends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ax_focus: Option<AxFocus>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct AxFocus {
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The last command that had run when focus was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_cmd: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]

@@ -195,6 +195,27 @@ fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
 }
 
 impl Accessibility for WinAx {
+    fn focused(&mut self) -> Option<freefall_client_core::backend::Focus> {
+        // SAFETY: plain current-value reads on this thread's UIA client.
+        unsafe {
+            let e = self.uia.GetFocusedElement().ok()?;
+            let control_type = e.CurrentControlType().ok()?.0;
+            let class = e.CurrentClassName().map(|s| s.to_string()).unwrap_or_default();
+            let role = uia::role_of(control_type, &class);
+            // A container or unknown control says nothing about what a space
+            // presses: no report, and the gate keeps asking.
+            if role == "group" {
+                return None;
+            }
+            let pid = e.CurrentProcessId().ok()? as u32;
+            let secret = e.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+            let name = e.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+            let title = (!secret && !name.trim().is_empty()).then(|| name.chars().take(120).collect());
+            let owner = probe::start_time(pid).map(|start_time| TargetBinding { pid, start_time });
+            Some((role.to_string(), title, owner))
+        }
+    }
+
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         let nodes = self.tree_once(target, region, frame)?;
         // Chromium builds a page's accessibility tree only once a client

@@ -80,9 +80,13 @@ pub struct FakeAccessibility {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub reads: Rc<RefCell<Vec<TargetBinding>>>,
+    pub focus: Rc<RefCell<Option<crate::backend::Focus>>>,
 }
 
 impl Accessibility for FakeAccessibility {
+    fn focused(&mut self) -> Option<crate::backend::Focus> {
+        self.focus.borrow().clone()
+    }
     fn tree(&mut self, target: TargetBinding, _region: [f64; 4], _frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         self.reads.borrow_mut().push(target);
         Ok(self.tree.borrow().clone())
@@ -180,6 +184,7 @@ pub struct FakeHandles {
     pub tree: Rc<RefCell<Vec<AxNode>>>,
     pub acted: Rc<RefCell<Vec<(String, AxAction)>>>,
     pub ax_reads: Rc<RefCell<Vec<TargetBinding>>>,
+    pub focus: Rc<RefCell<Option<crate::backend::Focus>>>,
     pub posted: Rc<RefCell<Vec<(Mode, PlannedEvent)>>>,
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
@@ -206,6 +211,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
     let handles = FakeHandles {
         grabs: capture.grabs.clone(),
         tree: ax.tree.clone(),
+        focus: ax.focus.clone(),
         acted: ax.acted.clone(),
         ax_reads: ax.reads.clone(),
         posted: input.posted.clone(),

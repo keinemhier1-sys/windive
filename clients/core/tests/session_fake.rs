@@ -827,6 +827,37 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
 }
 
 #[test]
+fn focus_is_reported_after_commands_and_only_inside_the_bound_app() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    *h.focus.borrow_mut() = Some(("button".into(), Some("Senden".into()), Some(APP)));
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c_000000000001", "line": "press tab", "seq": 1, "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    std::thread::sleep(Duration::from_millis(1400));
+    c.pump(Duration::from_millis(10)).unwrap();
+    let st = brain.expect("client.state");
+    assert_eq!(st["ax_focus"]["role"], json!("button"));
+    assert_eq!(st["ax_focus"]["title"], json!("Senden"));
+    assert_eq!(st["ax_focus"]["after_cmd"], json!("c_000000000001"));
+    // Focus in another app is never named.
+    *h.focus.borrow_mut() = Some((
+        "field".into(),
+        Some("Passwort".into()),
+        Some(TargetBinding { pid: 7, start_time: 7 }),
+    ));
+    command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c_000000000002", "line": "press tab", "seq": 1, "frame_seq": 1, "mode": "dry-run"}]),
+    );
+    std::thread::sleep(Duration::from_millis(1400));
+    c.pump(Duration::from_millis(10)).unwrap();
+    assert_eq!(brain.expect("client.state").get("ax_focus"), None);
+}
+
+#[test]
 fn client_state_never_names_another_app() {
     let (mut c, mut brain, _) = session(Mode::DryRun, true);
     let other = TargetBinding { pid: 7, start_time: 7 };

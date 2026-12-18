@@ -40,6 +40,9 @@ pub enum AxAction {
     Insert(String),
 }
 
+/// The focused element: role, name, and the app instance it belongs to.
+pub type Focus = (String, Option<String>, Option<TargetBinding>);
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
@@ -48,6 +51,11 @@ pub trait Accessibility {
     /// Act on an element without the pointer (invoke, focus, set value).
     /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
+    /// The element with keyboard focus: role (as in the table), name, and
+    /// the app instance it belongs to. None when unknown.
+    fn focused(&mut self) -> Option<Focus> {
+        None
+    }
 }
 
 pub trait Input {

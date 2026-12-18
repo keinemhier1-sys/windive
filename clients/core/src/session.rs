@@ -19,6 +19,8 @@ use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 /// Typed texts at least this long go out once per task.
 const MIN_ONCE_CHARS: usize = 20;
+/// How long after the last command keyboard focus is read and reported.
+const FOCUS_REPORT_AFTER: Duration = Duration::from_millis(1300);
 
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
@@ -154,6 +156,10 @@ pub struct Client<T: Transport> {
     wake: Option<Instant>,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
+    /// When to report keyboard focus, and the last command run by then. The
+    /// brain trusts a report only FOCUS_REPORT_LAG_S (1.2 s) after the line
+    /// that moved focus, so it is read a little later than that.
+    focus_due: Option<(Instant, String)>,
     stopped: bool,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
@@ -195,6 +201,7 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            focus_due: None,
             finished: Vec::new(),
             stopped: false,
             monitor: None,
@@ -468,8 +475,10 @@ impl<T: Transport> Client<T> {
     /// Receive and handle at most one message, and carry on after a `wait`
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.report_focus_if_due()?;
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
+        let timeout = self.focus_due.as_ref().map_or(timeout, |(t, _)| timeout.min(left(*t)));
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
@@ -589,6 +598,9 @@ impl<T: Transport> Client<T> {
             return Ok(());
         }
         let results = std::mem::take(&mut self.finished);
+        if let Some(last) = results.last() {
+            self.focus_due = Some((Instant::now() + FOCUS_REPORT_AFTER, last.cmd_id.clone()));
+        }
         self.results.extend(results.iter().cloned());
         self.send(ev::COMMAND_RESULTS, &CommandResults { results })
     }
@@ -980,6 +992,38 @@ impl<T: Transport> Client<T> {
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus: None,
+        };
+        self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// After commands ran: tell the brain what has keyboard focus, so the
+    /// gate knows whether a space or Return lands in a text field or on a
+    /// button. Windows sent no report at all, and a Tab that had reached
+    /// Send let the next typed space send a mail (18.12.2026). In Private
+    /// mode only a focus inside the bound app is named.
+    fn report_focus_if_due(&mut self) -> Result<(), String> {
+        let Some((due, after)) = self.focus_due.clone() else {
+            return Ok(());
+        };
+        if Instant::now() < due {
+            return Ok(());
+        }
+        self.focus_due = None;
+        let focus = self.b.ax.focused().and_then(|(role, title, owner)| {
+            let bound = self.binding();
+            (bound.is_none() || owner == bound).then_some(AxFocus {
+                role,
+                title,
+                after_cmd: Some(after),
+            })
+        });
+        let state = ClientState {
+            held: self.b.input.held(),
+            frontmost_app: None,
+            pointer: Point { x: 0.0, y: 0.0 },
+            drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus: focus,
         };
         self.send(ev::CLIENT_STATE, &state)
     }

@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9.10** | Die Sicherheitsprüfung kennt unter Windows jetzt das aktive Feld: Steht der Fokus auf Senden, nennt die Rückfrage den Knopf; vor dem Löschen prüft Windive den Namen der Mail |
 | **0.9.9** | Behebt einen Hänger, bei dem Windive nach einer Anfrage nicht mehr reagierte; Live schreibt Mails ins klassische Outlook und fragt vor dem Senden; die Spracherkennung gibt nach 40 s auf; ein aufgebrauchtes Gemini-Kontingent wird klar gesagt; mit Kopfhörern kannst du Live ins Wort fallen |
 | **0.9.8** | Nach dem Startwort darfst du nachdenken und bis zu einer Minute reden; „Wie wird das Wetter morgen?“ antwortet mit der Vorhersage statt eine Webseite zu öffnen |
 | **0.9.7** | Startwort und lokale Spracherkennung laufen weiter, wenn ein Update ein neueres Python mitbringt: ihre Pakete richten sich selbst neu ein |

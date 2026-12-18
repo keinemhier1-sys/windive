@@ -51,6 +51,17 @@ pub fn role(control_type: i32) -> &'static str {
     }
 }
 
+/// The role with the window class: classic Outlook's Send is a Pane of
+/// window class "Button". As a group it never reached the table, so a click
+/// on it was not known to be Send and went out without asking (18.12.2026).
+pub fn role_of(control_type: i32, class_name: &str) -> &'static str {
+    if control_type == 50033 && class_name == "Button" {
+        "button"
+    } else {
+        role(control_type)
+    }
+}
+
 /// UIA_*PropertyId values the backend's one cache request holds. The value
 /// (ValuePattern.Value) is deliberately not cached: it is read afterwards for
 /// text fields only, and never for a password field or anything under it.
@@ -161,14 +172,7 @@ fn non_empty(s: &str) -> Option<String> {
 /// of any other process.
 pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode {
     AxNode {
-        // Classic Outlook's Send is a Pane of window class "Button": as a
-        // group it never reached the table, so a click on it was not known
-        // to be Send and went out without asking (18.12.2026).
-        role: if e.control_type == 50033 && e.class_name == "Button" {
-            "button".to_string()
-        } else {
-            role(e.control_type).to_string()
-        },
+        role: role_of(e.control_type, &e.class_name).to_string(),
         title: non_empty(&e.name),
         label: non_empty(&e.help_text),
         placeholder: None,
