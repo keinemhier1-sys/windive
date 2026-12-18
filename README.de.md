@@ -90,6 +90,11 @@ Im Menü am Symbol unter **„KI-Modus“** wählst du, wie Windive denkt:
 - **Medien und System:** Pause, nächster Titel, lauter, stumm, „Lautstärke auf 30“, Bildschirmfoto, Bildschirm sperren.
 - **Vorlesen:** „Lies das vor“ liest den markierten Text.
 - **Nochmal:** wiederholt den letzten Auftrag.
+- **Umrechnen:** „5 Meilen in Kilometer“, „100 Fahrenheit in Celsius“, Kilo und Pfund, Liter und Gallonen, km/h und mph.
+- **Datum:** „Wie viele Tage bis Weihnachten?“, „Welcher Wochentag ist der 24.12.2027?“, „Welche KW haben wir?“.
+- **Fenster:** „Fenster links“, „Fenster rechts“, „Wechsle zu Outlook“.
+- **Timer im Blick:** „Welche Timer laufen?“, „Alle Timer löschen“.
+- **Zwischenablage vorlesen:** „Was habe ich kopiert?“.
 - **Browser-Kurzbefehle:** „neuer Tab“, „größer“, „rückgängig“, „suche nach …“, „gehe zu …“, „wie spät ist es“.
 </details>
 
@@ -141,12 +146,16 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 | „Diktat“ … „Diktat beenden“ | tippt mit, was du sagst |
 | „Neue Mails?“ | liest Absender und Betreff der ungelesenen vor |
 | *(Live)* „Was siehst du auf meinem Bildschirm?“ | antwortet mit Stimme, während du weitersprichst |
+| „Wie viele Tage bis Weihnachten?“ | „Noch 6 Tage bis Weihnachten 2026 (Donnerstag).“ |
+| „Wie viel sind 5 Meilen in Kilometer?“ | „5 Meilen sind 8,05 Kilometer.“ |
+| „Wechsle zu Outlook“, „Fenster links“ | holt das Programm nach vorne, dockt das Fenster an |
 | „Stopp“ | hält sofort an |
 
 ## Neu
 
 | Version | Was dazukam |
 |---|---|
+| **0.8** | Umrechnen, Datum und Kalenderwoche, Fenster andocken und wechseln, Timer anzeigen und löschen, Zwischenablage vorlesen |
 | **0.7** | KI-Modus zur Wahl: Schnell, Gründlich, Lokal (Ollama), Live (Gemini Live / OpenAI Realtime) |
 | **0.6** | Knöpfe per Name und Nummer drücken, ohne KI in rund 0,1 s |
 | **0.5** | Rechnen, Wetter, Listen, Lautstärke, Bildschirmfoto, Sperren; Erinnerungen überstehen Neustarts |

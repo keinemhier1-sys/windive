@@ -1422,6 +1422,11 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
     {
         return;
     }
+    if let Some(m) = crate::more::parse(text)
+        && more(m, target.clone(), out)
+    {
+        return;
+    }
     *LAST_TASK.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_string());
     // Last task's drawings go when a new one starts.
     crate::ink::clear();
@@ -1650,6 +1655,104 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
     if drive {
         post(WM_SHOW_POPUP);
     }
+}
+
+/// The commands of more.rs. False when it could not (no app of that
+/// name running): the request goes to the model.
+fn more(m: crate::more::More, target: Option<String>, out: &dyn Fn(String)) -> bool {
+    use crate::act;
+    use crate::more::More::*;
+    let say = |t: &str| {
+        if settings::speak_on() {
+            crate::speak::say(t);
+        }
+        out(format!("» {t}"));
+    };
+    match m {
+        SnapLeft | SnapRight => {
+            if let Some(t) = &target {
+                apps::focus(t);
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            act::combo(&[act::VK_LWIN, if m == SnapLeft { act::VK_LEFT } else { act::VK_RIGHT }]);
+            out(if m == SnapLeft {
+                "◧ Fenster links."
+            } else {
+                "◨ Fenster rechts."
+            }
+            .into());
+        }
+        SwitchTo(app) => {
+            if !apps::focus(&app) {
+                return false;
+            }
+            state().target = Some(app.clone());
+            out(format!("↪ {app} ist vorne."));
+        }
+        Convert(answer) => say(&answer),
+        Week | Weekday { .. } | DaysUntil { .. } => {
+            use windows::Win32::System::SystemInformation::GetLocalTime;
+            // SAFETY: plain call.
+            let t = unsafe { GetLocalTime() };
+            let today = (i32::from(t.wYear), u32::from(t.wMonth), u32::from(t.wDay));
+            match crate::more::date_answer(&m, today) {
+                Some(a) => say(&a),
+                None => return false,
+            }
+        }
+        TimersList => {
+            let now = epoch();
+            let lines: Vec<String> = reminders_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| {
+                    let (due, what) = l.split_once('\t')?;
+                    let left = due.parse::<u64>().ok()?.saturating_sub(now);
+                    // What is said when it rings, shortened to what it is.
+                    let what = match what {
+                        "Der Timer ist abgelaufen." => "Timer",
+                        "Erinnerung!" => "Erinnerung",
+                        w => w.strip_prefix("Erinnerung: ").unwrap_or(w),
+                    };
+                    Some(format!(
+                        "{what} – in {}",
+                        spoken_duration(Duration::from_secs(left.max(1)))
+                    ))
+                })
+                .collect();
+            if lines.is_empty() {
+                say("Es laufen keine Timer oder Erinnerungen.");
+            } else {
+                for l in &lines {
+                    out(format!("⏰ {l}"));
+                }
+                say(&match lines.len() {
+                    1 => format!("Ein Timer: {}.", lines[0]),
+                    n => format!("{n} Timer laufen, der nächste: {}.", lines[0]),
+                });
+            }
+        }
+        TimersClear => {
+            if let Some(p) = reminders_path() {
+                let _g = REMINDERS.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = std::fs::write(p, "");
+            }
+            say("Alle Timer und Erinnerungen gelöscht.");
+        }
+        ReadClipboard => match act::clipboard().filter(|t| !t.trim().is_empty()) {
+            Some(text) => {
+                let short: String = text.chars().take(400).collect();
+                out(format!(
+                    "» {short}{}",
+                    if text.chars().count() > 400 { " …" } else { "" }
+                ));
+                crate::speak::say(&text);
+            }
+            None => say("Die Zwischenablage ist leer (oder enthält keinen Text)."),
+        },
+    }
+    true
 }
 
 /// "Es ist 14:05 Uhr, Donnerstag, 17. Dezember 2026."
@@ -2039,6 +2142,10 @@ fn wait_for(line: String) {
         if let Some(p) = reminders_path() {
             let _g = REMINDERS.lock().unwrap_or_else(|e| e.into_inner());
             let s = std::fs::read_to_string(&p).unwrap_or_default();
+            // "Alle Timer löschen" took it out meanwhile: stay quiet.
+            if !s.lines().any(|l| l == line) {
+                return;
+            }
             let rest: String = s.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect();
             let _ = std::fs::write(&p, rest);
         }

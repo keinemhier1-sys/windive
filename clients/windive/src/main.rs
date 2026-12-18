@@ -14,6 +14,7 @@
 
 mod look;
 mod memory;
+mod more;
 mod settings;
 mod task;
 

@@ -88,6 +88,8 @@ pub const VK_LWIN: u16 = 0x5B;
 pub const VK_CONTROL: u16 = 0x11;
 pub const VK_RETURN: u16 = 0x0D;
 pub const VK_UP: u16 = 0x26;
+pub const VK_LEFT: u16 = 0x25;
+pub const VK_RIGHT: u16 = 0x27;
 pub const VK_DOWN: u16 = 0x28;
 
 fn input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {

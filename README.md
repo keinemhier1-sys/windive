@@ -90,6 +90,11 @@ In the tray menu under **"KI-Modus"** you choose how Windive thinks:
 - **Media and system:** pause, next track, louder, mute, "volume to 30", screenshot, lock the screen.
 - **Read aloud** the selected text.
 - **Again** repeats the last task.
+- **Convert units:** "5 miles in kilometers", "100 Fahrenheit in Celsius", kg and pounds, liters and gallons, km/h and mph.
+- **Dates:** "how many days until Christmas", "what weekday is 24.12.2027", "which calendar week".
+- **Windows:** "window left", "window right", "switch to Outlook".
+- **Timers at a glance:** "which timers are running", "clear all timers".
+- **Clipboard read aloud:** "what did I copy".
 - **Browser shortcuts:** new tab, zoom in, undo, search for …, go to …, what time is it.
 
 These quick commands understand German phrasing for now; everything else goes to the model, which understands English too.
@@ -143,12 +148,16 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 | "Take dictation" … "end dictation" | types what you say |
 | "Any new mail?" | reads out sender and subject of the unread mails |
 | *(Live)* "What do you see on my screen?" | answers by voice while you keep talking |
+| "How many days until Christmas?" | "6 days until Christmas 2026 (Thursday)." |
+| "5 miles in kilometers" | "5 miles are 8.05 kilometers." |
+| "Switch to Outlook", "window left" | brings the app forward, snaps the window |
 | "Stop" | halts at once |
 
 ## What's new
 
 | Version | Added |
 |---|---|
+| **0.8** | Unit conversion, dates and calendar weeks, snap and switch windows, list and clear timers, clipboard read aloud |
 | **0.7** | Pick the AI mode: Fast, Thorough, Local (Ollama), Live (Gemini Live / OpenAI Realtime) |
 | **0.6** | Press buttons by name or number without a model, in about 0.1 s |
 | **0.5** | Calculate, weather, lists, volume, screenshot, lock; reminders survive restarts |
