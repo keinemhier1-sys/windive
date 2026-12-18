@@ -157,7 +157,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
-| **0.9** | Speech recognition on this PC (Parakeet v3, offline, one-time 640 MB download): about 0.2 s per sentence, no key, nothing leaves the PC |
+| **0.9** | Speech recognition on this PC (Parakeet v3, offline, one-time 640 MB download): about 0.2 s per sentence, no key, nothing leaves the PC. Live searches Google itself and always sees the whole screen |
 | **0.8** | Unit conversion, dates and calendar weeks, snap and switch windows, list and clear timers, clipboard read aloud |
 | **0.7** | Pick the AI mode: Fast, Thorough, Local (Ollama), Live (Gemini Live / OpenAI Realtime) |
 | **0.6** | Press buttons by name or number without a model, in about 0.1 s |

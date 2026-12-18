@@ -132,7 +132,10 @@ def build_setup_message(
                     }
                     for t in tools
                 ]
-            }
+            },
+            # Weather, news, opening hours: answered from Google Search
+            # instead of steering a browser for it (Windive, 18.12.2026).
+            {"googleSearch": {}},
         ]
     if cfg.output_audio_transcription:
         setup["outputAudioTranscription"] = {}

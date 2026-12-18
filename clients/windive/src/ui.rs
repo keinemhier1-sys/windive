@@ -2699,13 +2699,22 @@ fn toggle_live(main: HWND) {
         append("Live braucht einen Gemini- oder OpenAI-Schlüssel (Menü am Symbol: Einrichtung …).");
         return;
     };
-    let (busy, mode, target) = {
+    let (busy, mode) = {
         let s = state();
-        (s.busy, s.mode, s.target.clone())
+        (s.busy, s.mode)
     };
     if busy {
         append("Erst den laufenden Auftrag beenden (Esc Esc), dann Live starten.");
         return;
+    }
+    // Live sees the whole screen. It used to take the remembered target
+    // app, so it saw only that window and every click elsewhere came back
+    // refused (18.12.2026: a weather question ended in "something with the
+    // browser does not work"). Handeln clicks only inside a bound window, so
+    // there Live talks, looks and searches the web.
+    let target: Option<String> = None;
+    if mode == Mode::Background {
+        append("Im Modus Handeln redet, sieht und sucht Live – klicken kann es im Modus Steuern.");
     }
     LIVE_RUNNING.store(true, Relaxed);
     state().busy = true;
