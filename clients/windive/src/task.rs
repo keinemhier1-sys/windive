@@ -654,6 +654,64 @@ pub fn plausible_speech(text: &str) -> bool {
     latin >= 2 && latin * 10 >= letters * 9
 }
 
+/// Said in a Live conversation, ends it: a stop word, a thank-you that
+/// closes ("Danke, das war's") or a goodbye. The whole utterance only, so
+/// "stopp die Musik" stays a request for the model.
+pub fn ends_live(text: &str) -> bool {
+    if is_stop(text) {
+        return true;
+    }
+    let t: String = text
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphabetic() || c == ' ' { c } else { ' ' })
+        .collect();
+    let t = t
+        .split_whitespace()
+        .filter(|w| *w != "bitte" && *w != "ok" && *w != "okay")
+        .collect::<Vec<_>>()
+        .join(" ");
+    matches!(
+        t.as_str(),
+        "beenden"
+            | "live beenden"
+            | "gespräch beenden"
+            | "ende"
+            | "schluss"
+            | "tschüss"
+            | "tschüs"
+            | "ciao"
+            | "auf wiedersehen"
+            | "danke das war s"
+            | "danke das wars"
+            | "das war s"
+            | "das wars"
+            | "danke tschüss"
+            | "bye"
+            | "goodbye"
+    )
+}
+
+#[cfg(test)]
+mod ends_live_tests {
+    #[test]
+    fn stop_words_end_live_but_requests_do_not() {
+        for t in [
+            "Stopp.",
+            "Stopp bitte!",
+            "Tschüss!",
+            "Danke, das war's.",
+            "Beenden",
+            "Okay, tschüss.",
+        ] {
+            assert!(super::ends_live(t), "{t}");
+        }
+        for t in ["Stopp die Musik", "Wie ist das Wetter?", "Danke"] {
+            assert!(!super::ends_live(t), "{t}");
+        }
+    }
+}
+
 /// "Stopp", "hör auf", "abbrechen" said while a task runs: stop it like
 /// Esc twice. Only the whole utterance counts ("stopp bitte" yes, "stopp
 /// die Musik" is a correction for the task, not a stop).

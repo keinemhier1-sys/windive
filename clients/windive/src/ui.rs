@@ -1392,7 +1392,7 @@ fn submit() {
             let _ = SetWindowTextW(input, w!(""));
         }
         append(&format!("> {text}"));
-        steer(Steer::Say(text));
+        steer(if task::ends_live(&text) { Steer::Stop } else { Steer::Say(text) });
         return;
     }
     if state().busy {
@@ -2749,6 +2749,13 @@ fn toggle_live(main: HWND) {
         let ask: freefall_client_core::session::Confirmer = Box::new(confirm);
         let token = OWNER_TOKEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let result = freefall_windows::run_real_with(&a, Some(ask), token, |line| {
+            // "Stopp", "Tschüss", "Danke, das war's" end the session: the
+            // model only said "ich halte an" and went on listening.
+            if let Some(said) = line.strip_prefix("live.user: ")
+                && task::ends_live(said)
+            {
+                steer(Steer::Stop);
+            }
             if let Some(l) = live_friendly(&line) {
                 out(l);
             }
