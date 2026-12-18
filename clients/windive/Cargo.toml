@@ -1,7 +1,7 @@
 [package]
 name = "windive"
 description = "Windive: Freefall as a Windows tray app (talk or type, it clicks)"
-version = "0.9.5"
+version = "0.9.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

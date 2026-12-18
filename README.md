@@ -157,6 +157,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.9.6** | Enter in the German Chrome and Edge address bar no longer asks for confirmation |
 | **0.9.5** | Live opens websites and searches directly by address ("search YouTube for …"), in the browser in front, with no typing and no confirmation at every step |
 | **0.9.4** | Live: your spoken words show up and "Stop" works by voice; in Handeln, Live asks once to use the real mouse, starts apps directly and types instead of clicking digits |
 | **0.9.3** | Hardening: 12 Windows fixes from the Freefall community, PowerShell wrappers can no longer sneak past the deny list, keys and buttons are released on quit, logoff and crash |

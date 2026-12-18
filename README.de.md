@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9.6** | Enter in der deutschen Adressleiste von Chrome und Edge fragt nicht mehr nach |
 | **0.9.5** | Live öffnet Webseiten und Suchen direkt per Adresse („suche auf YouTube nach …“), im Browser, der vorn ist, ohne Tippen und ohne Rückfrage bei jedem Schritt |
 | **0.9.4** | Live: deine gesprochenen Worte erscheinen und „Stopp“ wirkt per Stimme; in Handeln fragt Live einmal nach echter Maus, startet Programme direkt und tippt statt Ziffern zu klicken |
 | **0.9.3** | Härtung: 12 Windows-Korrekturen aus der Freefall-Community, PowerShell-Verpackungen schleichen nicht mehr an der Sperrliste vorbei, Tasten und Maustasten werden bei Beenden, Abmelden und Absturz losgelassen |

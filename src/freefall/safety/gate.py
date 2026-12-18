@@ -1237,7 +1237,16 @@ SINGLE_LINE_ROLES = {"AXTextField", "AXSearchField", "AXComboBox", "field", "com
 # fields): Safari's and Firefox's identifiers, the Chromium browsers' name,
 # and Firefox's placeholder. Compared lowercase.
 ADDRESS_BAR_IDS = frozenset({"web_browser_address_and_search_field", "urlbar-input"})
-ADDRESS_BAR_NAMES = frozenset({"address and search bar", "search or enter address"})
+ADDRESS_BAR_NAMES = frozenset(
+    {
+        "address and search bar",
+        "search or enter address",
+        # German Chrome and Edge on Windows (UIA name of the omnibox, read
+        # 18.12.2026): every Return there asked, so a search asked twice.
+        "adress- und suchleiste",
+        "adressleiste und suchleiste",
+    }
+)
 
 
 def presses_return(cmd: Command) -> bool:
