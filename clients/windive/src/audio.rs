@@ -225,6 +225,9 @@ pub fn stt_spec(has_key: impl Fn(&str) -> bool) -> Option<&'static str> {
 
 /// Transcribe `pcm` with `spec` in `language` (ISO 639-1). Empty: nothing
 /// was said.
+/// Longest wait for the cloud speech recognition.
+const STT_LONGEST: std::time::Duration = std::time::Duration::from_secs(40);
+
 pub fn transcribe(
     python: &Path,
     src: Option<&Path>,
@@ -252,7 +255,33 @@ pub fn transcribe(
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(pcm).map_err(|e| format!("Spracherkennung: {e}"))?;
     }
-    let out = child.wait_with_output().map_err(|e| format!("Spracherkennung: {e}"))?;
+    // A cloud service that never answers left the panel on "verstehe …"
+    // for minutes, and every later request queued behind it (18.12.2026).
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let pid = child.id();
+    let late = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let late = late.clone();
+        std::thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            if wait.recv_timeout(STT_LONGEST).is_err() {
+                late.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .creation_flags(0x0800_0000)
+                    .status();
+            }
+        });
+    }
+    let out = child.wait_with_output().map_err(|e| format!("Spracherkennung: {e}"));
+    let _ = done.send(());
+    let out = out?;
+    if late.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(format!(
+            "Die Spracherkennung hat in {} Sekunden nicht geantwortet. Bitte noch einmal sagen oder tippen.",
+            STT_LONGEST.as_secs()
+        ));
+    }
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let last = err

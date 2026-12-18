@@ -934,6 +934,14 @@ pub fn key_problem(key: &str) -> Option<&'static str> {
 
 /// A result line from the client, said plainly.
 pub fn friendly(line: &str) -> String {
+    if line.contains("exceeded your current quota") || line.contains("RESOURCE_EXHAUSTED") {
+        // Google closes Live with code 1011 and an English text that the
+        // panel cut off: it read like a Windive fault (18.12.2026).
+        return "Das Gemini-Kontingent deines Schlüssels ist für heute aufgebraucht. \
+                Es wird nachts zurückgesetzt (gegen 9 Uhr); bis dahin geht Live nicht, \
+                der KI-Modus Schnell schon."
+            .into();
+    }
     if let Some(s) = line.strip_prefix("say: ") {
         return format!("» {s}");
     }
@@ -971,7 +979,10 @@ pub fn confirm_text(summary: &str) -> String {
     for (en, de) in [
         (
             " (the focused element is unknown)",
-            " – Windive sieht nicht sicher, welches Feld gerade aktiv ist",
+            // "nicht sicher, welches Feld" read harmless: a Tab had moved to
+            // Send, the first space of the text pressed it and the mail went
+            // out after a Ja (18.12.2026).
+            " – Windive weiß nicht, was gerade aktiv ist. Ist es ein Knopf (etwa Senden), drückt ihn das Leerzeichen oder Enter",
         ),
         ("type ", "tippen: "),
         ("press ", "drücken: "),
@@ -1296,7 +1307,7 @@ mod tests {
         assert_eq!(instant_english("scroll runter bis zum Preis"), None);
         assert_eq!(
             friendly("log: confirm false: type \"hallo welt\" (the focused element is unknown)"),
-            "  Nicht erlaubt: tippen: \"hallo welt\" – Windive sieht nicht sicher, welches Feld gerade aktiv ist"
+            "  Nicht erlaubt: tippen: \"hallo welt\" – Windive weiß nicht, was gerade aktiv ist. Ist es ein Knopf (etwa Senden), drückt ihn das Leerzeichen oder Enter"
         );
     }
 
@@ -1333,5 +1344,16 @@ mod tests {
         let (u, q) = super::go_and_search("Öffne Wikipedia und suche dort nach Bremen").unwrap();
         assert_eq!((u.as_str(), q.as_str()), ("https://de.wikipedia.org", "Bremen"));
         assert!(super::url("öffne Outlook").is_none());
+    }
+}
+
+#[cfg(test)]
+mod quota_tests {
+    #[test]
+    fn a_used_up_quota_is_said_plainly() {
+        let s = super::friendly(
+            "ProviderError: Gemini Live WebSocket closed (code=1011, reason=You exceeded your current quota, please check)",
+        );
+        assert!(s.contains("Kontingent") && s.contains("Schnell"), "{s}");
     }
 }

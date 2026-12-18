@@ -38,6 +38,39 @@ pub fn set_volume(percent: u32) -> bool {
     }
 }
 
+/// Whether the default output is headphones or a headset: then the
+/// microphone cannot hear the speakers, and Live may listen while it talks.
+pub fn output_is_headset() -> bool {
+    matches!(output_form_factor(), Some(3 | 5 | 8))
+}
+
+/// The default output's EndpointFormFactor (Speakers 1, Headphones 3,
+/// Headset 5, Handset 8, ...).
+pub fn output_form_factor() -> Option<u32> {
+    form_factor(false)
+}
+
+fn form_factor(capture: bool) -> Option<u32> {
+    use windows::Win32::Media::Audio::{
+        IMMDeviceEnumerator, MMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor, eCapture, eConsole, eRender,
+    };
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToUInt32;
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, STGM_READ};
+    // EndpointFormFactor: Headphones 3, Headset 5, Handset 8.
+    // SAFETY: COM on this thread (already initialised is fine); each result
+    // is checked.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let en = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let dev = en
+            .GetDefaultAudioEndpoint(if capture { eCapture } else { eRender }, eConsole)
+            .ok()?;
+        let store = dev.OpenPropertyStore(STGM_READ).ok()?;
+        let v = store.GetValue(&PKEY_AudioEndpoint_FormFactor).ok()?;
+        PropVariantToUInt32(&v).ok()
+    }
+}
+
 /// A left click at screen point (x, y); the pointer goes back to where
 /// the user had it.
 pub fn click_at(x: i32, y: i32) {
@@ -268,5 +301,20 @@ mod let_go_tests {
         super::let_go_everything();
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert!(!down(), "Shift stayed down");
+    }
+}
+
+#[cfg(test)]
+mod headset_probe {
+    /// On this PC: what the default output is (run with --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn print_whether_the_output_is_a_headset() {
+        println!(
+            "headset={} form={:?} mic={:?}",
+            super::output_is_headset(),
+            super::output_form_factor(),
+            super::form_factor(true)
+        );
     }
 }

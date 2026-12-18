@@ -815,6 +815,7 @@ class Session:
                     raise ValueError("invalid steer text")
                 if self.live is not None:
                     # Live mode: typed words go to the live model, as if said.
+                    self.live.note_asked(text)
                     await self.live.backend.send_text(text.strip())
                     return
                 if self.planning is None:
@@ -1605,7 +1606,7 @@ class Session:
                 return [self.held_message()]
             await self.fresh()
             try:
-                return await self.brain().raw(lines)
+                return await self.brain().raw(lines, task=self.live.task_for_gate() if self.live is not None else None)
             finally:
                 await self.label("Listening")
 

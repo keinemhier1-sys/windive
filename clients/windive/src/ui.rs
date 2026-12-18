@@ -1605,8 +1605,12 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
     // In conversation mode no popup opens, and only the popup takes the app
     // in front as the target: "Hallo, wie geht es dir?" heard freely found
     // none (17.12.2026). The app in front before Windive, as the popup would.
+    // The lock is taken and released on its own line: inside the `if let`
+    // its guard lived through the block, which locked state() again and
+    // hung Windive for good ("verstehe …", 18.12.2026).
+    let last_app = state().last_app.clone();
     if target.is_none()
-        && let Some(app) = state().last_app.clone().filter(|a| apps::visible(a))
+        && let Some(app) = last_app.filter(|a| apps::visible(a))
     {
         state().target = Some(app.clone());
         target = Some(app);

@@ -256,8 +256,16 @@ pub fn open(name: &str, wait: Duration) -> Result<String, String> {
 /// Open a web address: in `browser` (an executable stem such as chrome,
 /// which opens it as a new tab), else in the default browser.
 pub fn open_url(url: &str, browser: Option<&str>) -> Result<(), String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
+    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) {
         return Err(format!("keine Webadresse: {url}"));
+    }
+    // A new mail goes to classic Outlook when it is installed (App Paths;
+    // ShellExecute fails without it): the mailto handler may be the new
+    // Outlook, never set up, which showed its welcome screen (18.12.2026).
+    if let Some(rest) = url.strip_prefix("mailto:")
+        && shell_open_with("outlook.exe", Some(&outlook_new_mail_args(rest)))
+    {
+        return Ok(());
     }
     let done = browser.is_some_and(|b| shell_open_with(b, Some(url))) || shell_open(url);
     if done {
@@ -270,6 +278,16 @@ pub fn open_url(url: &str, browser: Option<&str>) -> Result<(), String> {
 /// Bring the topmost window of `name` to the front (Drive mode types only
 /// into the app in front). Returns whether one was found.
 pub fn focus(name: &str) -> bool {
+    // One of its windows is in front already (a new mail over Outlook's main
+    // window): leave it there. Restoring and raising the first window put
+    // the main window over the draft, and the click for Send landed on the
+    // inbox (18.12.2026).
+    if let Ok(t) = super::find_target(name)
+        // SAFETY: plain queries on the foreground window.
+        && probe::pid_of(unsafe { GetForegroundWindow() }) == t.pid
+    {
+        return true;
+    }
     restore(name);
     match super::find_target(name) {
         Ok(t) => {
@@ -339,5 +357,23 @@ mod tests {
         assert!(is_shell("explorer"));
         assert!(is_shell("SearchHost"));
         assert!(!is_shell("chrome"));
+    }
+}
+
+/// Classic Outlook's command line for a new mail from the part of a mailto
+/// address after "mailto:": `/c ipm.note /m "to?subject=..&body=.."` (with
+/// "&" after the address it put everything into the To line).
+fn outlook_new_mail_args(rest: &str) -> String {
+    format!("/c ipm.note /m \"{}\"", rest.replace('"', "%22"))
+}
+
+#[cfg(test)]
+mod outlook_tests {
+    #[test]
+    fn a_mailto_becomes_outlooks_new_mail_switch() {
+        assert_eq!(
+            super::outlook_new_mail_args("a@example.com?subject=Test&body=Hallo%20du"),
+            "/c ipm.note /m \"a@example.com?subject=Test&body=Hallo%20du\""
+        );
     }
 }

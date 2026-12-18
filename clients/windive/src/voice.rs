@@ -16,6 +16,22 @@ use crate::audio::{RATE, Recorder};
 /// The microphone stays deaf this long after the voice ends, so the agent
 /// does not hear its own last words from the speakers.
 const ECHO_TAIL: Duration = Duration::from_millis(350);
+/// Talking over the agent through speakers: the microphone opens when it is
+/// at least this loud (percent of full scale) and BARGE_OVER_ECHO times
+/// the echo heard while the agent spoke, two polls in a row. A headset
+/// microphone hears the user far louder than the speakers; Windows reports
+/// it as a plain microphone, so its loudness is the only sign (18.12.2026).
+const BARGE_PEAK: u32 = 20;
+const BARGE_OVER_ECHO: u32 = 3;
+
+/// Whether the microphone, while the agent speaks, hears the user and not
+/// the echo: `echo` holds its peaks so far in this reply.
+fn barging_in(peak: u32, echo: &[u32]) -> bool {
+    let mut e = echo.to_vec();
+    e.sort_unstable();
+    let typical = e.get(e.len() / 2).copied().unwrap_or(0);
+    peak >= BARGE_PEAK.max(typical * BARGE_OVER_ECHO)
+}
 
 struct Player {
     wave: HWAVEOUT,
@@ -60,6 +76,15 @@ impl Player {
         self.queue.push_back(b);
     }
 
+    /// Stop at once and drop everything queued.
+    fn hush(&mut self) {
+        // SAFETY: our open device; marks every queued header done.
+        unsafe {
+            let _ = waveOutReset(self.wave);
+        }
+        self.reap();
+    }
+
     /// Release what has been played; true while something still plays.
     fn reap(&mut self) -> bool {
         while let Some(b) = self.queue.front_mut() {
@@ -92,7 +117,7 @@ impl Drop for Player {
 /// Microphone in, voice out, until `stop`. `play`: whether the voice is
 /// heard ("Antworten vorlesen"). Errors go to `say`.
 pub fn run(stop: Arc<AtomicBool>, play: bool, say: impl Fn(String)) {
-    use freefall_client_core::runner::{live_feed, live_voice};
+    use freefall_client_core::runner::{live_feed, live_hushed, live_voice};
     let mut player = if play {
         match Player::open() {
             Ok(p) => Some(p),
@@ -106,10 +131,19 @@ pub fn run(stop: Arc<AtomicBool>, play: bool, say: impl Fn(String)) {
     };
     let mut rec: Option<Recorder> = None;
     let mut deaf_until = Instant::now();
+    let mut headset = crate::act::output_is_headset();
+    let mut headset_checked = Instant::now();
+    // Mic peaks while the agent spoke (BARGE_*), and loud polls in a row.
+    let mut echo: Vec<u32> = Vec::new();
+    let mut loud = 0u8;
     let mut mic_said = false;
     while !stop.load(Relaxed) {
+        let hushed = live_hushed();
         let voice = live_voice();
         if let Some(p) = player.as_mut() {
+            if hushed {
+                p.hush();
+            }
             if !voice.is_empty() {
                 p.play(voice);
             }
@@ -136,11 +170,50 @@ pub fn run(stop: Arc<AtomicBool>, play: bool, say: impl Fn(String)) {
             r.poll();
             let pcm = r.take();
             // Half duplex: while the agent speaks, the speakers would be
-            // heard as the user and interrupt it.
-            if Instant::now() >= deaf_until {
+            // heard as the user and interrupt it. Headphones or a headset
+            // cannot be heard: then the microphone stays open and the user
+            // can talk over the agent ("Stopp, kürzer bitte" went unheard,
+            // 18.12.2026). Checked every few seconds: a headset may be
+            // plugged in or taken off mid-session.
+            if headset_checked.elapsed() > Duration::from_secs(3) {
+                headset = crate::act::output_is_headset();
+                headset_checked = Instant::now();
+            }
+            if headset || Instant::now() >= deaf_until {
+                echo.clear();
+                loud = 0;
                 live_feed(&pcm);
+            } else if !pcm.is_empty() {
+                let peak = crate::audio::peak_percent(&pcm);
+                loud = if barging_in(peak, &echo) { loud + 1 } else { 0 };
+                if loud >= 2 {
+                    // The user talks over the agent: listen again now.
+                    deaf_until = Instant::now();
+                    live_feed(&pcm);
+                } else if echo.len() < 400 {
+                    echo.push(peak);
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[cfg(test)]
+mod barge_tests {
+    use super::barging_in;
+
+    #[test]
+    fn a_close_voice_breaks_through_and_the_echo_does_not() {
+        let echo = [3, 4, 5, 4, 3, 6, 4];
+        assert!(barging_in(35, &echo));
+        assert!(!barging_in(9, &echo));
+        // Loud speakers right at the microphone: their echo sets the bar.
+        let loud_echo = [18, 22, 25, 20, 19];
+        assert!(!barging_in(30, &loud_echo));
+        assert!(barging_in(70, &loud_echo));
+        // Nothing heard yet: only clearly loud speech counts.
+        assert!(!barging_in(15, &[]));
+        assert!(barging_in(25, &[]));
     }
 }

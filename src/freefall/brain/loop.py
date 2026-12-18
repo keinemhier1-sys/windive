@@ -489,6 +489,10 @@ class Brain:
         self._last_dispatch_client_t: float | None = None  # the client's own clock (ack `at`)
         self._last_posted_client_t: float | None = None  # same, for _last_mutating_cmd only
         self._last_mutating_cmd: Command | None = None
+        # Any line that acts ran in this run (reset per run): without one,
+        # a done after say is an answer, with nothing on screen to verify.
+        self._run_acted = False
+        self._said_at_start = 0
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
@@ -1577,6 +1581,7 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
+                self._run_acted = True
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
@@ -2453,6 +2458,8 @@ class Brain:
         A run that acts holds the acting lock (safety/acting.py) throughout."""
         self._pressed_names: set[str] = set()
         self._offer = None
+        self._run_acted = False
+        self._said_at_start = len(self.said)
         with self.acting():
             try:
                 return await self._run(task)
@@ -2662,6 +2669,14 @@ class Brain:
                         if self._verify_held
                         else "model said done but step_done returned no verdict"
                     )
+                    break
+                if p is not None and p < self.cfg.done_threshold and not self._run_acted and len(self.said) > self._said_at_start:
+                    # Only said something, never acted: a question answered
+                    # ("Erzähl mir was über Bremen"). The screen cannot show
+                    # an answer, so the verifier refused it twelve times in a
+                    # row and the run took 35 s (Windive, 18.12.2026).
+                    self._log("done_check", ok=True, reason="answer only: nothing acted, nothing to verify")
+                    result.status, result.summary = "done", summary
                     break
                 if p is not None and p < self.cfg.done_threshold:
                     # Verification already waited for the screen. Count this

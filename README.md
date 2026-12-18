@@ -157,6 +157,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.9.9** | Fixes a hang where Windive stopped responding after a typed or spoken request; Live writes mail into classic Outlook and asks before sending; the speech service gives up after 40 s; a used-up Gemini quota is said plainly; with headphones you can talk over Live |
 | **0.9.8** | After the wake word you can pause to think and talk for up to a minute; "Wie wird das Wetter morgen?" answers with the forecast instead of opening a website |
 | **0.9.7** | Wake word and local speech recognition keep working when an update brings a newer Python: their packages are set up again on their own |
 | **0.9.6** | Enter in the German Chrome and Edge address bar no longer asks for confirmation |

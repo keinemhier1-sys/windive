@@ -45,6 +45,7 @@ Tools:
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
     open "Name" starts an app or brings it to the front (open "Rechner", open "Outlook", open "Chrome"). Use it instead of the Start menu or app switcher.
     open "https://..." opens a web page in the browser. For a website or a search on one, open its address directly instead of clicking and typing: open "https://www.youtube.com/results?search_query=coldplay+yellow", open "https://www.google.com/search?q=wetter+bremen". Then click the result you want.
+    A new mail: open "mailto:ADDRESS?subject=SUBJECT&body=TEXT" (spaces as %20, line breaks as %0A) fills in recipient, subject and text at once; then click Send, which asks the user. Never type an address into the mail window.
   Prefer keys over clicking buttons: in a calculator type "12*7=" instead of clicking each digit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -307,6 +308,11 @@ class LiveAgent:
         self.last_act_t: float | None = None
         self.agent_text = ""
         self.user_text = ""
+        # The user's last requests, said or typed: the safety gate scores a
+        # Live click with them. Without them the task read "Direct commands",
+        # and a pixel click on Outlook's Send scored as harmless and sent the
+        # mail without asking (18.12.2026).
+        self.asked: list[str] = []
         self.closed = False
         # Full-duplex models (gemini-live-duplex-1) send no `interrupted` and
         # cancel no tool calls: the agent does both when the user talks.
@@ -336,6 +342,16 @@ class LiveAgent:
             t.cancel()
         await asyncio.gather(*others, return_exceptions=True)
         await self.backend.close()
+
+    def note_asked(self, text: str) -> None:
+        """Keep the user's words for the gate (the last three requests)."""
+        text = " ".join(str(text or "").split())
+        if text and (not self.asked or self.asked[-1] != text):
+            self.asked = [*self.asked, text[:300]][-3:]
+
+    def task_for_gate(self) -> str:
+        """What the user asked in this Live session, for the gate's risk score."""
+        return "Live: " + " / ".join(self.asked) if self.asked else "Direct commands"
 
     def cancel_tools(self) -> list[asyncio.Task]:
         """Cancel the running tool calls and return them, so a caller can wait
@@ -490,6 +506,8 @@ class LiveAgent:
                     task.cancel()
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            if ev.final:
+                self.note_asked(ev.text)
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             if ev.final and self.duplex and is_stop(ev.text):
@@ -505,6 +523,8 @@ class LiveAgent:
                 self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
                 await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
+            if not ev.active:
+                self.note_asked(self.user_text)
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:

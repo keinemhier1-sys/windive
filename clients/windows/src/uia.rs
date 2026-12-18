@@ -161,7 +161,14 @@ fn non_empty(s: &str) -> Option<String> {
 /// of any other process.
 pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode {
     AxNode {
-        role: role(e.control_type).to_string(),
+        // Classic Outlook's Send is a Pane of window class "Button": as a
+        // group it never reached the table, so a click on it was not known
+        // to be Send and went out without asking (18.12.2026).
+        role: if e.control_type == 50033 && e.class_name == "Button" {
+            "button".to_string()
+        } else {
+            role(e.control_type).to_string()
+        },
         title: non_empty(&e.name),
         label: non_empty(&e.help_text),
         placeholder: None,
@@ -367,6 +374,9 @@ mod tests {
         assert_eq!(names, vec![("field", "User".to_string()), ("button", "OK".to_string())]);
         assert_eq!(role(control::SPLIT_BUTTON), "button");
         assert_eq!(role(12345), "group");
+        let mut send = el(50033, "Senden", 7, [0, 0, 60, 76]);
+        send.class_name = "Button".into();
+        assert_eq!(to_ax(&send, &|_| None).role, "button");
     }
 
     #[test]

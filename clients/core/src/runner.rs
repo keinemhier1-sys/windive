@@ -67,6 +67,17 @@ pub fn live_feed(pcm: &[u8]) {
     }
 }
 
+/// Set when the agent was interrupted: the voice still queued for the
+/// speakers is to be dropped (the user talked over it; without this the
+/// rest of a long answer kept playing for seconds, 18.12.2026).
+static LIVE_HUSH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the agent was interrupted since the last call (and its voice
+/// that had not been taken yet is gone).
+pub fn live_hushed() -> bool {
+    LIVE_HUSH.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The agent's voice that arrived since the last call.
 pub fn live_voice() -> Vec<u8> {
     std::mem::take(&mut *LIVE_VOICE.lock().unwrap_or_else(|e| e.into_inner()))
@@ -418,6 +429,11 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 /// said once the user stops speaking or the model starts to answer.
 pub fn live_lines(kind: &str, data: &serde_json::Value, heard: &mut Option<String>) -> Result<Vec<String>, String> {
     let is = |k: &str, v: &str| data.get(k).and_then(|x| x.as_str()) == Some(v);
+    if kind == "live.activity" && is("who", "agent") && data.get("interrupted").and_then(|v| v.as_bool()) == Some(true)
+    {
+        LIVE_VOICE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        LIVE_HUSH.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let finished = data.get("final").and_then(|v| v.as_bool()) == Some(true);
     let mut out = Vec::new();
     if kind == "live.transcript" && is("role", "user") {
@@ -634,6 +650,21 @@ mod tests {
             ["live.user: Tschüss!", "live.agent: Bis bald!", "live.user: Wie spät"]
         );
         assert!(heard.is_none());
+    }
+
+    #[test]
+    fn an_interrupted_agent_drops_its_queued_voice() {
+        use serde_json::json;
+        LIVE_VOICE.lock().unwrap().extend_from_slice(&[1, 2, 3, 4]);
+        let mut heard = None;
+        live_lines(
+            "live.activity",
+            &json!({"who": "agent", "active": false, "interrupted": true}),
+            &mut heard,
+        )
+        .unwrap();
+        assert!(live_hushed() && !live_hushed());
+        assert!(live_voice().is_empty());
     }
 
     #[test]

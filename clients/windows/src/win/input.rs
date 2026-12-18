@@ -398,9 +398,13 @@ impl Input for WinInput {
             // space and Return (18.12.2026). A search address needs neither.
             if let Some(url) = web_address(name) {
                 // In the browser in front, as a new tab ("in Chrome"); else the default one.
-                let front = super::apps::foreground_app().filter(|a| {
-                    ["chrome", "msedge", "firefox", "opera", "brave", "vivaldi"].contains(&a.to_lowercase().as_str())
-                });
+                let front = (!url.starts_with("mailto:"))
+                    .then(super::apps::foreground_app)
+                    .flatten()
+                    .filter(|a| {
+                        ["chrome", "msedge", "firefox", "opera", "brave", "vivaldi"]
+                            .contains(&a.to_lowercase().as_str())
+                    });
                 super::apps::open_url(&url, front.as_deref())?;
                 return Ok("open-url");
             }
@@ -488,6 +492,11 @@ impl WinInput {
 fn web_address(name: &str) -> Option<String> {
     let n = name.trim();
     let lower = n.to_ascii_lowercase();
+    if lower.starts_with("mailto:") {
+        // A new mail with recipient, subject and text filled in, in the
+        // default mail app (Live typed the address into the text, 18.12.2026).
+        return (!n.contains(char::is_whitespace)).then(|| format!("mailto:{}", &n[7..]));
+    }
     if lower.starts_with("https://") || lower.starts_with("http://") {
         return (!n.contains(char::is_whitespace)).then(|| n.to_string());
     }
@@ -516,6 +525,11 @@ mod web_address_tests {
             Some("https://www.youtube.com/results?search_query=coldplay+yellow")
         );
         assert_eq!(web_address("youtube.com").as_deref(), Some("https://youtube.com"));
+        assert_eq!(
+            web_address("mailto:a@example.com?subject=Test&body=Hallo%20du").as_deref(),
+            Some("mailto:a@example.com?subject=Test&body=Hallo%20du")
+        );
+        assert_eq!(web_address("mailto:a@example.com?subject=zwei Wörter"), None);
         assert_eq!(
             web_address("www.wetter.de/bremen").as_deref(),
             Some("https://www.wetter.de/bremen")
