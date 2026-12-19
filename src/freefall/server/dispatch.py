@@ -20,6 +20,8 @@ from ..commands import (
     MUTATING,
     Command,
     describe_command,
+    element_describe,
+    element_name,
     parse_line,
     quote,
 )
@@ -117,6 +119,20 @@ def stale(cmd, frame, latest, now):
     return pixels(frame) != pixels(latest)
 
 
+MAX_TINT = 60.0  # grey levels: a tint, a hover or a ribbon still being drawn (24), not another window over it
+
+
+def picture_differs(a, b, x: int, y: int) -> float:
+    """Average difference of two frames around a point, in grey levels."""
+    if (a.width, a.height, a.meta.get("display")) != (b.width, b.height, b.meta.get("display")):
+        return 255.0
+    crops = []
+    for f in (a, b):
+        with Image.open(BytesIO(f.jpeg)) as im:
+            crops.append(im.convert("L").crop((x - 16, y - 12, x + 17, y + 13)).tobytes())
+    return sum(abs(p - q) for p, q in zip(*crops)) / max(1, len(crops[0]))
+
+
 def _reported_name(name: str) -> str:
     """A client's held-key name as the gate names it: mouse_left -> mouse,
     ctrl -> control, alt -> option, win -> cmd, rightctrl -> control. A name
@@ -185,6 +201,10 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
+        # A pixel click with another reason (the risk score) still says what is
+        # under it: "klicken: 134 218" told nobody it was Send (19.12.2026).
+        args = cmd.args if isinstance(getattr(cmd, "args", None), dict) else {}
+        target = target or args.get("under") or ""
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         shown = cmd.args.get("shown_text") if isinstance(getattr(cmd, "args", None), dict) else None
         if shown and cmd.verb not in ("type", "el_type"):
@@ -283,6 +303,30 @@ class WireSink(Executor):
         self.stopping = lambda: False
         self.releasing = lambda: False
 
+    async def still_there(self, cmd, frame) -> bool:
+        """The picture around a click changed a little while the user read
+        the question (Outlook greys its window behind it, so every Yes came
+        back as stale, 19.12.2026): the click still counts when a new read of
+        the elements finds the same control under the point and the picture
+        there is nearly the same (nothing else lies over it)."""
+        s, under = self.s, cmd.args.get("under")
+        if not under or cmd.verb not in ("click", "double") or "ax.query" not in s.capabilities:
+            return False
+        x, y = cmd.args["x"], cmd.args["y"]
+        s.ax_table = None
+        await s.ax_query()
+        table, latest = s.ax_table, s.ring.newest()
+        hits = [
+            (el["w"] * el["h"], n, el)
+            for n, el in (table.elements.items() if table is not None and table.fits(frame.width, frame.height) else ())
+            if el["x"] <= x < el["x"] + el["w"] and el["y"] <= y < el["y"] + el["h"]
+        ]
+        found = element_describe(min(hits, key=lambda h: (h[0], h[1]))[2]) if hits else ""
+        differs = picture_differs(frame, latest, x, y)
+        if getattr(s, "telemetry", None):
+            s.telemetry.event("still_there", under=under, found=found, differs=round(differs, 1))
+        return found == under and differs <= MAX_TINT
+
     async def execute(self, cmd, frame):
         s = self.s
         if self.scripted and not s.scripted_ok(s.mode):
@@ -301,7 +345,7 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        if stale(cmd, frame, s.ring.newest(), s.clock.now()) and not await self.still_there(cmd, frame):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)
@@ -436,6 +480,8 @@ def client_to_session(at, frame):
 
 
 class SessionBrain(Brain):
+    _named = None  # see raw()
+
     recording: Recording | None = None
     _recoveries = 0
     stops_on_refused_line = False  # _dispatch below stops or recovers on each line
@@ -683,7 +729,21 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines, task: str | None = None):
+    def _hit(self, x: int, y: int) -> dict | None:
+        el = super()._hit(x, y)
+        said = self._named(x, y) if self._named else ""
+        if not said:
+            return el
+        if el is None or not element_name(el):
+            return {"role": "target", "title": said, "x": x, "y": y, "w": 1, "h": 1}
+        # Both count: the element under the point and what Live meant.
+        return {**el, "help": "; ".join(t for t in (el.get("help"), said) if t)}
+
+    async def raw(self, lines, task: str | None = None, front=None, named=None):
+        """`front`: the elements in front in a session without element
+        tables of its own; only names what a click lands on.
+        `named(x, y)`: what Live called a point it found by the picture."""
+        self._named = named
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
@@ -693,6 +753,8 @@ class SessionBrain(Brain):
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
+        if self.elements is None and front is not None and front.fits(frame.width, frame.height):
+            self.table = front
         # Live passes what the user asked: the risk score reads the task.
         self.task = task or "Direct commands"
         # Keys an earlier act holds down turn these lines into chords, as in a turn.

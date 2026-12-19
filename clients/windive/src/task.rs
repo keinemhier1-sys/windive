@@ -644,6 +644,17 @@ pub fn stepup(
     thorough_provider(has_key).map(|(spec, _)| spec).filter(|s| *s != planner)
 }
 
+/// `click 133 237 (button "Senden")` without the point: the name says what
+/// is clicked, the numbers told nobody anything (19.12.2026).
+fn named_click(summary: &str) -> Option<String> {
+    let rest = summary.strip_prefix("click ")?;
+    let (point, name) = rest.split_once(" (")?;
+    let (first, tail) = name.split_once('\n').map_or((name, None), |(a, b)| (a, Some(b)));
+    let numbers = point.split(' ').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let first = first.strip_suffix(')').filter(|_| numbers)?;
+    Some(format!("click {first}{}", tail.map(|t| format!("\n{t}")).unwrap_or_default()))
+}
+
 pub fn fallback(planner: &str, has_key: impl Fn(&str) -> bool) -> Option<&'static str> {
     (has_key("DEEPSEEK_API_KEY") && !planner.starts_with("deepseek:")).then_some("deepseek:deepseek-flash")
 }
@@ -990,7 +1001,7 @@ pub fn friendly(line: &str) -> String {
 /// element is unknown)") in plain German, keeping what will be typed or
 /// pressed exactly as the brain wrote it.
 pub fn confirm_text(summary: &str) -> String {
-    let mut s = summary.to_string();
+    let mut s = named_click(summary).unwrap_or_else(|| summary.to_string());
     for (en, de) in [
         (
             " (the focused element is unknown)",
@@ -1015,6 +1026,15 @@ pub fn confirm_text(summary: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_question_names_the_button_and_not_the_point() {
+        assert_eq!(
+            confirm_text("click 133 237 (button \"Senden\")\nText im Feld: \"a (b)\""),
+            "klicken: button \"Senden\"\nText im Feld: \"a (b)\""
+        );
+        assert_eq!(confirm_text("click 133 237"), "klicken: 133 237");
+    }
 
     #[test]
     fn greetings_and_okays_are_no_request() {

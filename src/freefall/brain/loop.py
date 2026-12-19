@@ -1123,8 +1123,8 @@ class Brain:
         runs) instead of the model's pixel guess. The smallest element under
         the point wins; with none, the pixel point stays."""
         table = self.table
-        if table is None or cmd.verb != "point_at":
-            return cmd
+        if table is None or self.elements is None or cmd.verb != "point_at":
+            return cmd  # (a table only the gate reads is unknown to the client)
         x, y = cmd.args["x"], cmd.args["y"]
         hits = [
             (el["w"] * el["h"], n, el)
@@ -1399,18 +1399,23 @@ class Brain:
             return
         if "stroke_checked" not in timing.extra and self.skips_past_stroke_limit(cmd, timing, assessment):
             return
-        if (el := command_element(cmd)) and self.table:
+        el = command_element(cmd)
+        if el is None and cmd.verb in ("click", "double") and "x" in cmd.args:
+            el = self._hit(cmd.args["x"], cmd.args["y"])
+            if el:
+                cmd.args["under"] = element_describe(el)  # for the confirmation
+        if el and self.table:
             # What a Post or Send press would publish, for the confirmation:
             # "drücken: button Post" alone let "HalloHallo #spaßhaben" go out
             # on X unseen (17.12.2026). Filled text fields of this turn's
-            # table, the address bar left out.
+            # table, the address bar and a font box ("Aptos", "12") left out.
             shown = [
                 str(f.get("value"))[:200]
                 for f in self.table.elements.values()
                 if f is not el
                 and f.get("value")
                 and element_role(f) in ("field", "textfield", "textarea", "text area", "edit", "combobox")
-                and not re.search(r"adress|address|such|search|url", element_name(f), re.IGNORECASE)
+                and not re.search(r"adress|address|such|search|url|schrift|font", element_name(f), re.IGNORECASE)
             ]
             if shown:
                 cmd.args["shown_text"] = shown[:3]

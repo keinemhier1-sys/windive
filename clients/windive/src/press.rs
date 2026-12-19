@@ -58,6 +58,7 @@ pub fn note_foreground() {
         GetWindowThreadProcessId(h, Some(&mut pid));
         if !h.0.is_null() && pid != std::process::id() && GetWindowTextLengthW(h) > 0 {
             LAST_FRONT.store(h.0 as isize, std::sync::atomic::Ordering::Relaxed);
+            freefall_windows::win::apps::note_front(h.0 as isize);
         }
     }
 }

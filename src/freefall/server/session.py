@@ -3,6 +3,7 @@
 import asyncio
 import json
 import math
+import re
 import struct
 import sys
 import time
@@ -38,7 +39,7 @@ from ..safety import egress
 from ..safety.gate import TypedLine
 from ..tasks import TaskStore
 from ..tasks.routines import Recording
-from ..elements import ElementStore
+from ..elements import ElementStore, parse_table
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
 from . import routines
@@ -357,6 +358,7 @@ class Session:
         self.media_seq = 0
         self.frame_guard = None  # optional per-frame privacy check (privacy.FrameGuard)
         self.ax_windows = []  # target window rects from the last ax.result, frame px
+        self.ax_table = None  # the last ax.query reply as a table (live_table)
         self.ax_frame = None  # [w, h] of the frame those rects belong to
         self.elements = ElementStore()  # accessibility element tables (ax.elements)
         # Acting modes: earlier tasks and how they ended, oldest first, so
@@ -1547,6 +1549,12 @@ class Session:
         self.ax_frame = reply.get("frame")
         if self.frame_guard is not None:
             self.frame_guard.learn(self.ax_frame, self.ax_windows)
+        try:
+            self.ax_table = parse_table(
+                {"table": key, "frame_seq": 0, "frame": self.ax_frame, "elements": reply.get("elements")}
+            )
+        except ValueError:
+            self.ax_table = None
         return [e for e in reply.get("elements", []) if isinstance(e, dict)]
 
     async def refresh_guard(self):
@@ -1587,6 +1595,19 @@ class Session:
         finally:
             self.acting, self.acting_owner = False, None
 
+    async def live_table(self, lines):
+        """The elements in front, so the gate names what a pixel click lands
+        on ("Senden", not "134 218"). Only without a target app, whose client
+        sends tables itself; read again when the last one is not fresh."""
+        if self.target_app or not any(re.match(r"\s*(click|double|right|middle|drag)", l, re.I) for l in lines):
+            return None
+        t = self.ax_table
+        if t is None or time.monotonic() - t.t > 1.5:
+            self.ax_table = None
+            if "ax.query" in self.capabilities:
+                await self.ax_query()
+        return self.ax_table
+
     async def live_act(self, lines):
         """Live tool `act`: the same path as MCP act (safety gate, modes).
 
@@ -1606,7 +1627,12 @@ class Session:
                 return [self.held_message()]
             await self.fresh()
             try:
-                return await self.brain().raw(lines, task=self.live.task_for_gate() if self.live is not None else None)
+                return await self.brain().raw(
+                    lines,
+                    task=self.live.task_for_gate() if self.live is not None else None,
+                    front=await self.live_table(lines),
+                    named=self.live.named_at if self.live is not None else None,
+                )
             finally:
                 await self.label("Listening")
 

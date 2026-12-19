@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, PostMessageW, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_CLOSE,
+    GetForegroundWindow, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_CLOSE,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -60,6 +60,42 @@ pub fn foreground_app() -> Option<String> {
     let h = unsafe { GetForegroundWindow() };
     let (pid, stem) = app_of(h)?;
     (pid != std::process::id() && !is_shell(&stem)).then_some(stem)
+}
+
+/// The last window in front that is not this app's own, as the app noted it.
+static LAST_FRONT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub fn note_front(raw: isize) {
+    LAST_FRONT.store(raw, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The process of the window the user works in, for a session without a
+/// target: the window in front or, while this app's own panel is in front (a
+/// typed request), the one noted before it, else the topmost other one. None on the desktop, the taskbar and
+/// the shell's flyouts; a File Explorer folder counts.
+pub fn front_pid() -> Option<u32> {
+    let me = std::process::id();
+    // SAFETY: plain query.
+    let h = unsafe { GetForegroundWindow() };
+    let app = |h: HWND| {
+        let (pid, stem) = app_of(h)?;
+        let folder = matches!(probe::class_name(h).as_str(), "CabinetWClass" | "ExploreWClass");
+        (pid != me && (folder || !is_shell(&stem))).then_some(pid)
+    };
+    if probe::pid_of(h) != me {
+        return app(h);
+    }
+    let last = probe::hwnd(LAST_FRONT.load(std::sync::atomic::Ordering::Relaxed));
+    // SAFETY: plain queries; a closed window answers false.
+    if !last.0.is_null() && unsafe { IsWindowVisible(last).as_bool() && !IsIconic(last).as_bool() } {
+        return app(last);
+    }
+    // Overlays that always lie on top (no title, or a tool window) are no
+    // app the user works in.
+    probe::windows()
+        .into_iter()
+        .filter(|(raw, _)| !probe::raw_window(probe::hwnd(*raw)).tool && !probe::title(*raw).trim().is_empty())
+        .find_map(|(raw, _)| app(probe::hwnd(raw)))
 }
 
 /// Restore every minimized top-level window of `name`; capture never sees a

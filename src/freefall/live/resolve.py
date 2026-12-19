@@ -35,7 +35,31 @@ BUTTON_ROLES = {
     "AXTab",
     "AXMenuItem",
 }
+# The Windows client's role names (clients/windows/src/uia.rs). Scored as
+# unknown roles they never reached the threshold with a role word: "Send
+# button" found nothing, and Live clicked by guesswork (19.12.2026).
+WINDOWS_ROLES = {
+    "button": "AXButton",
+    "field": "AXTextField",
+    "combobox": "AXComboBox",
+    "link": "AXLink",
+    "checkbox": "AXCheckBox",
+    "radio": "AXRadioButton",
+    "tab": "AXTab",
+    "menuitem": "AXMenuItem",
+    "cell": "AXCell",
+    "row": "AXRow",
+    "image": "AXImage",
+    "text": "AXStaticText",
+}
 ROLE_WORDS: dict[str, set[str]] = {
+    "feld": TEXT_ROLES,
+    "textfeld": TEXT_ROLES,
+    "eingabefeld": TEXT_ROLES,
+    "knopf": BUTTON_ROLES,
+    "schaltfläche": BUTTON_ROLES,
+    "reiter": {"AXTab", "AXRadioButton"},
+    "registerkarte": {"AXTab", "AXRadioButton"},
     "field": TEXT_ROLES,
     "box": TEXT_ROLES,
     "input": TEXT_ROLES,
@@ -104,7 +128,7 @@ INTERACTIVE = (
 
 def words(text: str) -> list[str]:
     out = []
-    for w in re.findall(r"[a-z0-9]+", text.lower()):
+    for w in re.findall(r"[^\W_]+", text.lower()):  # any script: "Öffnen" is one word
         out.append(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w)
     return out
 
@@ -132,16 +156,56 @@ def describe(c: dict) -> str:
     return f"{c.get('role', '')} '{name}'".strip()
 
 
+def _role(c: dict) -> str:
+    r = str(c.get("role") or "")
+    return WINDOWS_ROLES.get(r, r)
+
+
+# The model often names a control in English while the app shows German.
+GERMAN = {
+    "play": {"wiedergabe", "wiedergeben", "abspielen"},
+    "pause": {"pausieren", "anhalten"},
+    "send": {"senden", "absenden"},
+    "save": {"speichern"},
+    "close": {"schließen"},
+    "cancel": {"abbrechen"},
+    "delete": {"löschen"},
+    "search": {"suche", "suchen"},
+    "reply": {"antworten"},
+    "forward": {"weiterleiten"},
+    "next": {"nächste", "nächster", "nächstes", "weiter"},
+    "back": {"zurück"},
+    "subject": {"betreff"},
+    "setting": {"einstellungen"},
+    "fullscreen": {"vollbild", "vollbildmodus"},
+}
+
+
+def _same(w: str, x: str) -> bool:
+    """The same word, its German name, or a form of it: one starts the other
+    and covers most of it ("send", "senden"). "Play" is not "Playlist"."""
+    if w == x or x in GERMAN.get(w, ()):
+        return True
+    short, long = sorted((w, x), key=len)
+    return len(short) > 2 and long.startswith(short) and len(short) >= 0.6 * len(long)
+
+
+def _exactness(target_words: list[str], c: dict) -> float:
+    """How much of the element's own name the target covers: "Send" covers
+    all of "Senden", half of "Senden/Empfangen"."""
+    name = next((str(c[k]) for k in ("title", "label", "placeholder", "id") if c.get(k)), "")
+    nw = words(name)
+    return sum(1 for x in nw if any(_same(w, x) for w in target_words)) / len(nw) if nw else 0.0
+
+
 def score_candidate(target_words: list[str], roles: set[str] | None, c: dict) -> float:
     cw = set(words(candidate_text(c)))
     if not target_words:
         s = 0.6 if roles else 0.0
     else:
-        hit = sum(
-            1 for w in target_words if w in cw or any(x.startswith(w) or w.startswith(x) for x in cw if len(x) > 2)
-        )
+        hit = sum(1 for w in target_words if any(_same(w, x) for x in cw))
         s = hit / len(target_words)
-    role = c.get("role", "")
+    role = _role(c)
     if roles:
         s = s + 0.3 if role in roles else s * 0.5
     if role == "AXStaticText":
@@ -163,7 +227,14 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
-    scored = [(s, c) for s, c in scored if s > 0]
+    # A sentence that merely contains the word is no control: "Senden" hit a
+    # chat line about the Send button (19.12.2026).
+    scored = [
+        (s, c)
+        for s, c in scored
+        if s > 0
+        and not (_role(c) == "AXStaticText" and len(words(candidate_text(c))) > 6 and _exactness(content, c) < 0.3)
+    ]
     if not scored:
         return None
     best = max(s for s, _ in scored)
@@ -171,8 +242,20 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         return None
     if ordinal is None:
         # Equal matches: what sits in an open menu, popover, sheet or dialog
-        # wins (it is on top; the one behind may be covered), then the higher.
-        s, c = max(scored, key=lambda sc: (sc[0], bool(sc[1].get("layer")), -sc[1].get("y", 0)))
+        # wins (it is on top; the one behind may be covered), then the name
+        # closest to the words: "Send" pressed Outlook's tab "Senden/
+        # Empfangen" above the Send button, and Live said the mail was sent
+        # (19.12.2026). Then the first listed on Windows (its client lists
+        # the upper window first), the higher one elsewhere.
+        _, (s, c) = max(
+            enumerate(scored),
+            key=lambda isc: (
+                isc[1][0],
+                bool(isc[1][1].get("layer")),
+                _exactness(content, isc[1][1]),
+                -isc[0] if isc[1][1].get("role") in WINDOWS_ROLES else -isc[1][1].get("y", 0),
+            ),
+        )
         return c, s
     # Ordinals: among good matches, keep the most common role (rows of
     # results rather than the heading that also says "results"), then count
@@ -180,10 +263,10 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
     group = [(s, c) for s, c in scored if s >= best - 0.15]
     counts: dict[str, int] = {}
     for _, c in group:
-        counts[c.get("role", "")] = counts.get(c.get("role", ""), 0) + 1
+        counts[_role(c)] = counts.get(_role(c), 0) + 1
     role = max(counts, key=lambda r: (counts[r], r in INTERACTIVE and r != "AXStaticText"))
     group = sorted(
-        (c for _, c in group if c.get("role", "") == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
+        (c for _, c in group if _role(c) == role), key=lambda c: (round(c.get("y", 0) / 8), c.get("x", 0))
     )
     if not group:
         return None

@@ -541,12 +541,25 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::AxQuery(q) => {
-                // Only the bound target's elements; without one, nothing (no other app is read).
-                let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
-                    (Some(target), Some(m)) => {
-                        let tree = self.b.ax.tree(target, m.region, m.frame)?;
-                        (privacy::element_table(&tree, target, m.frame).0, Some(m.frame))
-                    }
+                // With a target, only its elements (no other app is read).
+                // Without one the whole screen is shared, and in Drive mode
+                // the app in front is read: Live got an empty list, guessed
+                // every point from the picture, clicked just above Outlook's
+                // Send, and the question named no button (19.12.2026).
+                let bound = self.binding();
+                let target = match bound {
+                    None if self.cfg.mode == Mode::Drive => self.b.ax.front(),
+                    b => b,
+                };
+                let (elements, frame) = match (target, self.frames.back().map(|(_, m)| *m)) {
+                    (Some(target), Some(m)) => match self.b.ax.tree(target, m.region, m.frame) {
+                        Ok(tree) => (privacy::element_table(&tree, target, m.frame).0, Some(m.frame)),
+                        // The app in front may close while it is read: Live
+                        // then finds by the picture. A bound target is gone
+                        // for good, as before.
+                        Err(_) if bound.is_none() => (Vec::new(), None),
+                        Err(e) => return Err(e),
+                    },
                     _ => (Vec::new(), None),
                 };
                 let app = match &self.cfg.scope {

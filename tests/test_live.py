@@ -13,6 +13,7 @@ from PIL import Image
 
 from freefall.config import Config
 from freefall.elements import ElementStore
+from freefall.commands import parse_line
 from freefall.live import Resolver, make_backend, match_ax
 from freefall.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
 from freefall.live.base import LiveEvent, Usage, resample_pcm16
@@ -21,6 +22,7 @@ from freefall.live.gemini import GeminiLiveBackend, usage_from
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.openai import usage_from as oa_usage
 from freefall.live.qwen import QwenOmniBackend
+from freefall.live.resolve import Found
 from freefall.server.session import Session
 from freefall.types import Frame
 
@@ -60,6 +62,31 @@ def test_match_ax_targets_and_ordinals():
     assert get("the second result in the list") == "result-2"
     assert get("last result") == "result-3"
     assert get("send button") is None
+
+
+def test_match_ax_knows_windows_roles_and_prefers_the_closer_name():
+    el = lambda role, title, y: dict(role=role, title=title, x=100, y=y, w=30, h=14)  # noqa: E731
+    outlook = [
+        el("button", "Senden", 190),
+        el("tab", "Senden/Empfangen", 47),
+        el("button", "Alle Ordner senden/empfangen", 63),
+        el("field", "Betreff", 233),
+        el("button", "Pause (k)", 380),
+        el("button", "Öffnen", 400),
+        el("button", "Senden", 98),  # in the window behind: listed later
+    ]
+    get = lambda t: (match_ax(t, outlook) or (None,))[0]  # noqa: E731
+    for t in ("Send", "Senden", "Send button", "Senden-Schaltfläche", "the Send button in the mail window"):
+        assert get(t) is outlook[0], t
+    assert get("Betreff field") is outlook[3] and get("Pause button") is outlook[4]
+    assert get("Öffnen") is outlook[5]
+    assert get("Delete button") is None
+    youtube = [el("link", "Coldplay Official Music Videos Playlist", 90), el("button", "Wiedergabe (k)", 380)]
+    assert match_ax("Play button", youtube)[0] is youtube[1]
+    assert match_ax("Play button", youtube[:1]) is None
+    sentence = el("text", "Das ist jetzt eine gute Rückfrage mit Senden und Empfänger", 300)
+    assert match_ax("Senden", [sentence]) is None
+    assert match_ax("Senden", [el("text", "Senden", 300)])
 
 
 def test_voiced_and_resample():
@@ -891,6 +918,101 @@ def test_tool_act_does_not_stop_after_typing_those_words():
     assert typed["ok"] and len(typed["done"]) == 2
     assert not denied["ok"] and "denied:" in denied["error"]
     assert seen == ['type "busy"', 'type "error log"', 'type "hello"', "press return"]
+
+
+def test_a_live_click_without_a_target_app_is_named_by_the_list_of_the_app_in_front():
+    async def run():
+        s, _ = local_session()
+        frame = s.ring.newest()
+        asked = []
+
+        async def request(key, event, timeout, **data):
+            asked.append(event)
+            el = dict(n=1, role="button", title="Senden", x=110, y=190, w=24, h=30)
+            return {"elements": [el], "frame": [frame.width, frame.height]}
+
+        s.request = request
+        s.capabilities = {"ax.query"}
+        s.target_app = None
+        del s.ax_query  # the real one, over `request`
+        table = await s.live_table(["click 120 200"])
+        await s.live_table(["click 120 200"])
+        assert asked == ["ax.query"]  # a fresh list is not read twice
+        assert await s.live_table(["press tab"]) is None
+        loop = s.brain()
+        loop.elements = None
+        await loop.raw(["click 120 200"], front=table)
+        cmd = parse_line("click 120 200", width=frame.width, height=frame.height)
+        point = parse_line("point 120 200", width=frame.width, height=frame.height)
+        assert loop._under(cmd) == 'button "Senden"'
+        assert loop._snap(point) is point  # the client never got this table
+        s.target_app = "FixtureApp"
+        assert await s.live_table(["click 120 200"]) is None
+        # Found by the picture, no list: Live's own word for it still asks.
+        for said, asks in (("Senden", True), ("the Send button", True), ("Pause button", False)):
+            loop = s.brain()
+            loop.elements, loop._named = None, lambda x, y, said=said: said
+            assert bool(loop.gate.floor(cmd, "", loop._plan(cmd)["targets"])) is asks, said
+
+    asyncio.run(run())
+
+
+def test_one_request_presses_send_only_once():
+    async def run():
+        s, _ = local_session()
+        await s.live_start()
+        agent, ran = s.live, []
+        agent.refs["t1"] = Found(120, 200, "button 'Senden'", "ax", 1.0)
+        agent.refs["t2"] = Found(50, 50, "button 'Löschen'", "ax", 1.0)
+
+        async def live_act(lines):
+            ran.append(lines[0])
+            return [f"{lines[0]} (ok)"]
+
+        s.live_act = live_act
+        agent.note_asked("Sende die Mail")
+        first, again = await agent.tool_act(["click @t1"]), await agent.tool_act(["click @t1"])
+        deletes = [await agent.tool_act(["click @t2"]) for _ in range(2)]
+        for _ in range(2):  # the same mail window is opened once
+            assert (await agent.tool_act(['open "mailto:a@example.com?subject=Hi"']))["ok"]
+        assert sum("mailto" in line for line in ran) == 1
+        agent.note_asked("Ja, noch einmal senden")
+        asked_again = await agent.tool_act(["click @t1"])
+        await s.live_stop()
+        return first, again, deletes, asked_again
+
+    first, again, deletes, asked_again = asyncio.run(run())
+    assert first["ok"] and not again["ok"] and "already pressed" in again["error"]
+    assert all(d["ok"] for d in deletes) and asked_again["ok"]
+
+
+def test_a_click_the_user_took_time_to_allow_runs_only_while_the_same_button_is_there():
+    from types import SimpleNamespace
+
+    from freefall.elements import parse_table
+    from freefall.server.dispatch import WireSink
+
+    def frame(grey):
+        b = BytesIO()
+        Image.new("RGB", (400, 300), (grey,) * 3).save(b, "JPEG")
+        return Frame(b.getvalue(), 400, 300, 0.0)
+
+    async def run(title, grey):
+        async def ax_query():
+            el = dict(n=1, role="button", title=title, x=110, y=190, w=24, h=30)
+            s.ax_table = parse_table({"table": "t", "frame_seq": 0, "frame": [400, 300], "elements": [el]})
+
+        now = frame(grey)
+        s = SimpleNamespace(
+            capabilities={"ax.query"}, ax_table=None, ax_query=ax_query, ring=SimpleNamespace(newest=lambda: now)
+        )
+        cmd = parse_line("click 120 200", width=400, height=300)
+        cmd.args["under"] = 'button "Senden"'
+        return await WireSink.still_there(SimpleNamespace(s=s), cmd, frame(240))
+
+    assert asyncio.run(run("Senden", 230))  # greyed a little behind the question
+    assert not asyncio.run(run("Löschen", 230))  # another button there now
+    assert not asyncio.run(run("Senden", 40))  # something dark lies over it
 
 
 def test_live_act_blocks_another_turn_until_it_finishes():

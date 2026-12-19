@@ -594,6 +594,24 @@ fn drive_session() -> (Client<MemTransport>, Brain, FakeHandles) {
     (c, brain, handles)
 }
 
+#[test]
+fn a_full_screen_drive_session_lists_the_app_in_front() {
+    // Live has no target: with an empty list it guessed Outlook's Send from
+    // the picture and missed it (19.12.2026).
+    let (mut c, mut brain, h) = drive_session();
+    h.tree.borrow_mut().push(button("Senden", [110, 190, 24, 30], true));
+    brain.say("ax.query", json!({"query_id": "q1"}));
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("ax.result")["elements"], json!([])); // the desktop is in front
+    *h.front.borrow_mut() = Some(APP);
+    brain.say("ax.query", json!({"query_id": "q2"}));
+    c.pump(T).unwrap();
+    let res = brain.expect("ax.result");
+    assert_eq!(res["app"], json!(null), "no other app is named");
+    assert_eq!(res["elements"][0]["title"], json!("Senden"));
+    assert!(res["frame"].is_array());
+}
+
 fn cmd(id: &str, line: &str) -> Value {
     json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"})
 }

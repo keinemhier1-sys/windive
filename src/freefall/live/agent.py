@@ -46,6 +46,8 @@ Tools:
     open "Name" starts an app or brings it to the front (open "Rechner", open "Outlook", open "Chrome"). Use it instead of the Start menu or app switcher.
     open "https://..." opens a web page in the browser. For a website or a search on one, open its address directly instead of clicking and typing: open "https://www.youtube.com/results?search_query=coldplay+yellow", open "https://www.google.com/search?q=wetter+bremen". Then click the result you want.
     A new mail: open "mailto:ADDRESS?subject=SUBJECT&body=TEXT" (spaces as %20, line breaks as %0A) fills in recipient, subject and text at once; then click Send, which asks the user. Never type an address into the mail window.
+    Name a control by its label as it reads on screen, in its language: @"Senden button", not a translation.
+    To pause or resume a video or music, bring the app that plays it forward first, in the same act call: ["open \\"Chrome\\"", "click @\\"Pause button\\""] (or @"Play button"). Never press space or enter for that, and never click the taskbar.
   Prefer keys over clicking buttons: in a calculator type "12*7=" instead of clicking each digit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -55,6 +57,8 @@ Tools:
     answer "a written answer with details"    clear
   @"target" becomes the target's centre. Drawings fade after a few seconds; Esc clears them.
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
+
+"targets_hit" in an act result names what your clicks really hit. If that is not the control you meant, the step did not work: try again. Say that something was sent, saved or deleted only when the right button was hit and the screen shows it (a sent mail's window closes; check if unsure). Otherwise say what is still open.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
@@ -180,6 +184,17 @@ def diff_box(
     return frac, full
 
 
+# Buttons one request presses once. The model pressed Send again right after
+# the mail had gone out (19.12.2026); deleting several things is left alone.
+ONCE = re.compile(
+    r"\b(send(en)?|absenden|abschicken|submit|post(en)?|publish|veröffentlichen|buy|pay|order|kaufen|bezahlen|bestellen)\b",
+    re.I,
+)
+ONCE_S = 30.0
+ALREADY_PRESSED = (
+    "already pressed for this request, so it did not run again. Look at the screen: if it worked, say so; "
+    "if not, tell the user and wait for their answer"
+)
 QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not run"
 
 # Outcome words that mean the line did not run. They also appear inside text
@@ -313,6 +328,8 @@ class LiveAgent:
         # and a pixel click on Outlook's Send scored as harmless and sent the
         # mail without asking (18.12.2026).
         self.asked: list[str] = []
+        self.once: tuple[float, list[str]] | None = None  # when a ONCE button ran, and for what request
+        self.mail: tuple[str, float, list[str]] | None = None  # the last mailto line, when, for what request
         self.closed = False
         # Full-duplex models (gemini-live-duplex-1) send no `interrupted` and
         # cancel no tool calls: the agent does both when the user talks.
@@ -348,6 +365,28 @@ class LiveAgent:
         text = " ".join(str(text or "").split())
         if text and (not self.asked or self.asked[-1] != text):
             self.asked = [*self.asked, text[:300]][-3:]
+            if (log := getattr(getattr(self, "s", None), "telemetry", None)) is not None:
+                log.event("live", asked=text[:300])
+
+    def _trace(self, entry: dict[str, Any]) -> None:
+        """Keep the entry, and write what ran to the session's local log: a
+        Live session left an empty log, so nobody could tell why it said a
+        mail was sent that still stood open (19.12.2026). Partial
+        transcripts and voice activity stay out of the file."""
+        self.trace.append(entry)
+        log = getattr(self.s, "telemetry", None)
+        if log is not None and not ("user" in entry or "vad" in entry):
+            log.event("live", **{("at" if k == "t" else k): v for k, v in entry.items()})
+
+    def named_at(self, x: int, y: int) -> str:
+        """What Live itself called the point it clicks, when that point came
+        from the picture and not from the element list: the gate asks for a
+        "Send button" whatever the list or the risk score says. A click so
+        found sent a mail without asking (19.12.2026)."""
+        for f in reversed(self.refs.values()):
+            if not f.via.startswith("ax") and abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX:
+                return f.label
+        return ""
 
     def task_for_gate(self) -> str:
         """What the user asked in this Live session, for the gate's risk score."""
@@ -473,12 +512,12 @@ class LiveAgent:
                 # The same call again (a reconnect that resends it): never a
                 # second click. A running call answers when it finishes.
                 self.repeated_calls += 1
-                self.trace.append({"t": round(s.clock.now(), 3), "repeated_call": ev.name})
+                self._trace({"t": round(s.clock.now(), 3), "repeated_call": ev.name})
                 if ev.call_id in self._answered:
                     await self._reply(ev, self._answered[ev.call_id])
                 return
             if self.heard_stop:
-                self.trace.append({"t": round(s.clock.now(), 3), "refused_after_stop": ev.name})
+                self._trace({"t": round(s.clock.now(), 3), "refused_after_stop": ev.name})
                 await self._reply(ev, {"ok": False, "error": HEARD_STOP})
                 return
             t = asyncio.create_task(self._tool(ev))
@@ -508,7 +547,7 @@ class LiveAgent:
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
             if ev.final:
                 self.note_asked(ev.text)
-            self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
+            self._trace({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             if ev.final and self.duplex and is_stop(ev.text):
                 await self._spoken_stop()
@@ -526,7 +565,7 @@ class LiveAgent:
             if not ev.active:
                 self.note_asked(self.user_text)
             self.metrics.speech_events.append((s.clock.now(), ev.active))
-            self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            self._trace({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
                 if self.duplex:
@@ -541,7 +580,7 @@ class LiveAgent:
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
-                self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
+                self._trace({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
@@ -564,7 +603,7 @@ class LiveAgent:
             self.playing_until = NOT_PLAYING
             self.agent_text = ""
             self.metrics.interrupts += 1
-            self.trace.append({"t": round(s.clock.now(), 3), "barge_in": True})
+            self._trace({"t": round(s.clock.now(), 3), "barge_in": True})
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
 
     async def _spoken_stop(self) -> None:
@@ -575,7 +614,7 @@ class LiveAgent:
         self.heard_stop = True
         self.playing_until = NOT_PLAYING
         self.agent_text = ""
-        self.trace.append({"t": round(s.clock.now(), 3), "spoken_stop": True})
+        self._trace({"t": round(s.clock.now(), 3), "spoken_stop": True})
         await s.emit("live.activity", who="agent", active=False, interrupted=True)
         await s.stop()
 
@@ -611,7 +650,7 @@ class LiveAgent:
         self.metrics.tool_calls.append(
             {"t": t0, "done_t": done, "name": ev.name, "args": ev.args, "ok": bool(result.get("ok", True))}
         )
-        self.trace.append(
+        self._trace(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
         await self._reply(ev, result)
@@ -691,6 +730,13 @@ class LiveAgent:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
         return resolved, None
 
+    def _presses_once(self, line: str) -> bool:
+        """The line clicks a Send, Post or Buy button (by Live's own words)."""
+        if not re.match(r"\s*(click|double|press)\b", line, re.I):
+            return False
+        names = [m.group(1) or m.group(2) or getattr(self.refs.get(m.group(3)), "label", "") for m in REF.finditer(line)]
+        return any(ONCE.search(n or "") for n in names)
+
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
         if isinstance(lines, str):
             lines = [l for l in lines.splitlines() if l.strip()]
@@ -703,6 +749,7 @@ class LiveAgent:
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
         batch = tuple(lines)  # the checked batch, unchanged across awaits
         done: list[str] = []
+        hit: list[str] = []  # what each described target turned out to be
         denials = self.denials
         async with self.act_lock:
             if self.denials != denials:
@@ -718,18 +765,33 @@ class LiveAgent:
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
                 for line in batch:
+                    known = len(self.refs)
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
+                    hit += [f.label for f in list(self.refs.values())[known:]]
+                    final = self._presses_once(line)
+                    now = self.s.clock.now()
+                    if final and self.once and self.once[1] == self.asked and now - self.once[0] < ONCE_S:
+                        return {"ok": False, "done": done, "error": ALREADY_PRESSED}
+                    mailto = resolved if re.match(r'\s*open\s+"mailto:', resolved, re.I) else ""
+                    if mailto and self.mail and self.mail[0] == mailto and self.mail[2] == self.asked:
+                        if now - self.mail[1] < ONCE_S:
+                            done.append(f"{resolved} (ok)")  # its window is open: not a second one
+                            continue
                     out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
+                    if mailto and not act_failed(status):
+                        self.mail = (mailto, self.last_act_t, list(self.asked))
+                    if final and not act_failed(status):
+                        self.once = (self.last_act_t, list(self.asked))
                     if act_failed(status):
                         if act_denied(status):
                             self.denials += 1
                         return {"ok": False, "done": done, "error": status}
-        return {"ok": True, "done": done}
+        return {"ok": True, "done": done, **({"targets_hit": hit} if hit else {})}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's

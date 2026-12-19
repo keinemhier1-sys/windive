@@ -56,6 +56,12 @@ pub trait Accessibility {
     fn focused(&mut self) -> Option<Focus> {
         None
     }
+    /// The app the user works in, for a session that shares the whole screen
+    /// and has no bound target. None when the platform does not tell, or when
+    /// the desktop or the taskbar is in front.
+    fn front(&mut self) -> Option<TargetBinding> {
+        None
+    }
 }
 
 pub trait Input {

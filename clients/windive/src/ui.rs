@@ -2460,6 +2460,9 @@ Erlauben?",
     let asked = std::time::Instant::now();
     let before = companion::mood();
     companion::set_mood(Mood::Asking);
+    CONFIRM_BOX.store(0, std::sync::atomic::Ordering::Relaxed);
+    let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let keeper = keep_confirm_on_top(open.clone());
     let answer = unsafe {
         let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONQUESTION);
         let hook = SetWindowsHookExW(
@@ -2479,6 +2482,8 @@ Erlauben?",
         }
         a
     };
+    open.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = keeper.join();
     companion::set_mood(if before == Mood::Asking { Mood::Thinking } else { before });
     // A yes after minutes acts on a screen the model saw minutes ago, and
     // the brain has long given up on the connection ("Erlaubt", then "no
@@ -2492,6 +2497,35 @@ Erlauben?",
         return false;
     }
     answer == IDYES
+}
+
+/// The open confirmation box (raw HWND), 0 for none.
+static CONFIRM_BOX: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Keep the box above every window while it is open. MB_TOPMOST is not enough:
+/// when Windows refuses to bring the box forward (another app just came to the
+/// front, as Live opening a mail window does) it lost the flag and lay behind a
+/// maximized Chrome, so the question ran out unseen (19.12.2026).
+fn keep_confirm_on_top(open: std::sync::Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<()> {
+    use std::sync::atomic::Ordering::Relaxed;
+    std::thread::spawn(move || {
+        while open.load(Relaxed) {
+            let raw = CONFIRM_BOX.load(Relaxed);
+            // SAFETY: plain window calls; a box closed meanwhile is refused.
+            // ASYNC: never waits for the thread that shows the box.
+            unsafe {
+                if raw != 0 && GetWindowLongW(hwnd(raw), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+                    // Asking for "topmost" alone answers yes and changes
+                    // nothing: Windows still counts the box as topmost.
+                    for layer in [HWND_NOTOPMOST, HWND_TOPMOST] {
+                        let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                        let _ = SetWindowPos(hwnd(raw), Some(layer), 0, 0, 0, 0, keep);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    })
 }
 
 /// A confirmation answered later than this is treated as "no".
@@ -2508,6 +2542,7 @@ unsafe extern "system" fn place_confirm(code: i32, wp: WPARAM, lp: LPARAM) -> LR
         if near != 0 {
             let (bx, ar) = (HWND(wp.0 as *mut _), &mut RECT::default());
             let mut box_rect = RECT::default();
+            CONFIRM_BOX.store(bx.0 as isize, std::sync::atomic::Ordering::Relaxed);
             // SAFETY: both windows are live; plain geometry calls.
             unsafe {
                 let _ = GetWindowRect(hwnd(near), ar);

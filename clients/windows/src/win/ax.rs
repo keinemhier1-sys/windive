@@ -216,6 +216,10 @@ impl Accessibility for WinAx {
         }
     }
 
+    fn front(&mut self) -> Option<TargetBinding> {
+        super::apps::front_pid().and_then(|pid| probe::start_time(pid).map(|start_time| TargetBinding { pid, start_time }))
+    }
+
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
         let nodes = self.tree_once(target, region, frame)?;
         // Chromium builds a page's accessibility tree only once a client

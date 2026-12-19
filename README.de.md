@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9.13** | Live findet Knöpfe unter dem Namen, der auf dem Bildschirm steht, auch im Steuern-Modus; vor dem Senden fragt es mit dem Namen des Knopfes und sendet nur einmal; die Rückfrage bleibt über allen Fenstern; Video anhalten und fortsetzen klappt |
 | **0.9.12** | Schnell holt sich das Gründlich-Modell dazu, wenn ein Auftrag hängt; Ordner nennen ihr Mailkonto; aus einem früheren Schritt kopierte Elementnummern werden abgefangen; ein bestätigtes Senden wird nie wegen einer zweifelnden Prüfung wiederholt |
 | **0.9.11** | Mail-Antworten: Windive findet den Mailtext im Antwortfenster und klickt hinein, wo Windows das Fokussieren verweigert; nach Klicks wartet es, bis der Bildschirm ruhig ist; Rechtsklick auf Ordner (z. B. Junk leeren) |
 | **0.9.10** | Die Sicherheitsprüfung kennt unter Windows jetzt das aktive Feld: Steht der Fokus auf Senden, nennt die Rückfrage den Knopf; vor dem Löschen prüft Windive den Namen der Mail |
