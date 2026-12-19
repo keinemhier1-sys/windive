@@ -463,6 +463,9 @@ pub fn focus(name: &str) -> bool {
 /// "Schließe Outlook" went to the model, which asked for Alt+F4 three times
 /// (17.12.2026).
 pub fn close(name: &str) -> bool {
+    if let Some(done) = close_folder(name) {
+        return done;
+    }
     let name = plain(name);
     let Ok(t) = super::find_target(name) else { return false };
     let mut any = false;
@@ -474,6 +477,64 @@ pub fn close(name: &str) -> bool {
         }
     }
     any
+}
+
+/// Folder windows by their name: "Papierkorb", "Ordner Downloads"; "Explorer"
+/// is all of them, "Ordner" the topmost. They belong to the Explorer, as do
+/// the desktop and the taskbar, so closing by process must never reach it.
+/// None when the name is no folder window's.
+fn close_folder(name: &str) -> Option<bool> {
+    let want = folder_said(name);
+    let open: Vec<(HWND, String)> = probe::raw_windows()
+        .into_iter()
+        .filter(|w| w.visible)
+        .map(|w| probe::hwnd(w.hwnd))
+        .filter(|h| matches!(probe::class_name(*h).as_str(), "CabinetWClass" | "ExploreWClass"))
+        .map(|h| (h, folder_title(&probe::title(h.0 as isize))))
+        .collect();
+    let all = matches!(
+        want.as_str(),
+        "explorer" | "datei-explorer" | "dateiexplorer" | "dateimanager"
+    );
+    let hit: Vec<HWND> = if want.is_empty() {
+        open.iter().take(1).map(|(h, _)| *h).collect()
+    } else {
+        open.iter()
+            .filter(|(_, t)| all || *t == want)
+            .map(|(h, _)| *h)
+            .collect()
+    };
+    if hit.is_empty() {
+        return (all || want.is_empty()).then_some(false);
+    }
+    let mut any = false;
+    for h in hit {
+        // SAFETY: posting to a live folder window; failure is harmless.
+        any |= unsafe { PostMessageW(Some(h), WM_CLOSE, Default::default(), Default::default()) }.is_ok();
+    }
+    Some(any)
+}
+
+/// "Ordner Downloads", "Downloads-Ordner" -> "downloads"; "Ordner" -> "".
+fn folder_said(name: &str) -> String {
+    let low = name.trim().trim_matches('"').to_lowercase();
+    let bare = low.strip_prefix("ordner").or_else(|| low.strip_suffix("ordner"));
+    bare.unwrap_or(&low).trim_matches(['-', ' ']).to_string()
+}
+
+/// The folder in a window title: "Papierkorb – Explorer" -> "papierkorb".
+fn folder_title(title: &str) -> String {
+    let low = title.to_lowercase();
+    [" – ", " - "]
+        .iter()
+        .find_map(|sep| {
+            low.rsplit_once(sep)
+                .filter(|(_, app)| app.contains("explorer"))
+                .map(|(t, _)| t)
+        })
+        .unwrap_or(&low)
+        .trim()
+        .to_string()
 }
 
 pub(crate) fn bring_forward(pid: u32) {
@@ -509,6 +570,18 @@ mod tests {
     fn a_tiny_helper_window_is_no_target() {
         assert!(!workable_size(30, 30));
         assert!(workable_size(320, 240));
+    }
+
+    #[test]
+    fn folder_windows_are_closed_by_name() {
+        assert_eq!(folder_said("Papierkorb"), "papierkorb");
+        assert_eq!(folder_said("Ordner Downloads"), "downloads");
+        assert_eq!(folder_said("Downloads-Ordner"), "downloads");
+        assert_eq!(folder_said("Ordner"), "");
+        assert_eq!(folder_title("Papierkorb – Explorer"), "papierkorb");
+        assert_eq!(folder_title("Papierkorb - Datei-Explorer"), "papierkorb");
+        assert_eq!(folder_title("Papierkorb"), "papierkorb");
+        assert_eq!(folder_title("A - B – Explorer"), "a - b");
     }
 
     #[test]

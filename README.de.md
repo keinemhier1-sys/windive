@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9.20** | Ein als „Yeah“ verstandenes „Ja“ zählt; Ordnerfenster lassen sich beim Namen schließen („Schließe den Papierkorb“); „Leere den Papierkorb“ fragt vorher und braucht einen Klick |
 | **0.9.19** | „Okay, …“ oder „Ja gut, dann …“ vor einem Auftrag stört nicht mehr; ein schnelles „Ja“ oder „Nein“ wird sofort gehört, mit Headset sogar in die Frage hinein; „Stopp“ ohne laufenden Auftrag ist kein Auftrag |
 | **0.9.18** | Unsichtbare Hilfsfenster werden nie mehr zum Zielprogramm („der Bildschirm ist schwarz“); Dateien zum Löschen werden so gefunden, wie man sie spricht („Hallo Welt.Text“, „Hallo Welt-Textdatei“) |
 | **0.9.17** | Rückfragen werden gesprochen („Soll ich auf ‚Senden‘ klicken?“) und mit „Ja“ oder „Nein“ beantwortet, ohne Startwort; Kaufen und Bezahlen braucht weiter einen Klick. Scrollen klappt auch über laufenden Videos und Werbung; „Klicke auf X“ ist nach dem Klick fertig; „Schließe den Editor“ mitten im Auftrag wartet auf dessen Ende; mehr Hörfehler werden verstanden |

@@ -51,9 +51,10 @@ const LEAD: [&str; 22] = [
 ];
 /// How a request begins. "Okay, lösche die Textdatei" was no request for
 /// Windive itself because of the "Okay" (19.12.2026).
-const VERBS: [&str; 23] = [
-    "schreib", "geh", "such", "klick", "scroll", "tipp", "zeig", "mach", "lösch", "schließ", "schliess", "beende",
-    "lies", "spiel", "fass", "erinner", "merk", "speicher", "stopp", "wechsl", "stell", "leg", "google",
+const VERBS: [&str; 25] = [
+    "leer", "lehr", "schreib", "geh", "such", "klick", "scroll", "tipp", "zeig", "mach", "lösch", "schließ",
+    "schliess", "beende", "lies", "spiel", "fass", "erinner", "merk", "speicher", "stopp", "wechsl", "stell", "leg",
+    "google",
 ];
 
 /// The request without a spoken greeting in front and a full stop behind.
@@ -280,7 +281,9 @@ pub fn close_name(text: &str) -> Option<String> {
     let generic = [
         "fenster", "tab", "top", "reiter", "dialog", "menü", "popup", "programm", "alles", "es",
     ];
-    (!name.is_empty() && !name.contains(' ') && !generic.contains(&name.to_lowercase().as_str()))
+    let low = name.to_lowercase();
+    let folder = low.starts_with("ordner ") || low.ends_with(" ordner");
+    (!name.is_empty() && (folder || !name.contains(' ')) && !generic.contains(&name.to_lowercase().as_str()))
         .then(|| name.to_string())
 }
 
@@ -1282,6 +1285,8 @@ pub fn spoken_question(what: &str) -> String {
     if let Some(path) = line.strip_prefix("In den Papierkorb legen: ") {
         let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
         format!("Soll ich die Datei {file} in den Papierkorb legen?")
+    } else if line.starts_with("Den Papierkorb endgültig leeren") {
+        "Soll ich den Papierkorb endgültig leeren?".into()
     } else if line.starts_with("tippen: ") {
         "Soll ich den Text eintippen?".into()
     } else if keys == "ctrl+w" {
@@ -1335,6 +1340,33 @@ pub fn costs_money(what: &str) -> bool {
     .any(|w| t.contains(w))
 }
 
+/// What a click on "Ja" is asked for, a spoken one is not enough: money, and
+/// what cannot be taken back.
+pub fn needs_click(what: &str) -> Option<&'static str> {
+    if what.contains("endgültig") {
+        Some("Das lässt sich nicht rückgängig machen.")
+    } else {
+        costs_money(what).then_some("Das kostet vielleicht Geld.")
+    }
+}
+
+/// "Leere den Papierkorb"; speech recognition writes "Lehre" (19.12.2026).
+pub fn empties_bin(text: &str) -> bool {
+    let t = tidy(text).to_lowercase().replace("bitte ", "").replace("mal ", "");
+    matches!(
+        t.as_str(),
+        "leere den papierkorb"
+            | "leer den papierkorb"
+            | "lehre den papierkorb"
+            | "lehr den papierkorb"
+            | "lere den papierkorb"
+            | "papierkorb leeren"
+            | "den papierkorb leeren"
+            | "papierkorb lehren"
+            | "mach den papierkorb leer"
+    )
+}
+
 /// The answer to an open question: the whole utterance is a yes or a no.
 /// "Nein, die andere Mail" is a no too; a yes with more words is none
 /// ("ja, aber erst morgen").
@@ -1346,14 +1378,20 @@ pub fn spoken_answer(text: &str) -> Option<bool> {
         .map(str::to_string)
         .collect();
     if is_stop(text)
-        || words
-            .first()
-            .is_some_and(|w| matches!(w.as_str(), "nein" | "nee" | "nö" | "ne" | "no"))
+        || words.first().is_some_and(|w| {
+            matches!(
+                w.as_str(),
+                "nein" | "nee" | "nö" | "ne" | "no" | "nope" | "nah" | "nain"
+            )
+        })
     {
         return Some(false);
     }
     match words.join(" ").as_str() {
         "nicht" | "lieber nicht" | "mach das nicht" | "bloß nicht" => Some(false),
+        // "Yeah" is how speech recognition wrote a German "Ja" (19.12.2026).
+        "yeah" | "yeah yeah" | "yep" | "yup" | "ya" | "jah" | "jaa" | "jaja" | "jawohl" | "ja klar" | "ja genau"
+        | "ja natürlich" => Some(true),
         "ja" | "ja ja" | "jo" | "jap" | "yes" | "ja mach" | "ja mach das" | "ja mach es" | "mach das" | "mach es"
         | "ja sollst du" | "ja erlauben" | "erlauben" | "ja darfst du" => Some(true),
         _ => None,
@@ -1447,13 +1485,15 @@ mod tests {
             q("In den Papierkorb legen: C:\\Users\\x\\Desktop\\a b.txt"),
             "Soll ich die Datei a b.txt in den Papierkorb legen?"
         );
-        for yes in ["Ja.", "Ja, bitte!", "Ja, mach das.", "Okay, ja"] {
+        for yes in ["Yeah.", "Ja.", "Ja, bitte!", "Ja, mach das.", "Okay, ja"] {
             assert_eq!(spoken_answer(yes), Some(true), "{yes}");
         }
         for no in ["Nein.", "Nein, die andere Mail", "Stopp!", "Lieber nicht"] {
             assert_eq!(spoken_answer(no), Some(false), "{no}");
         }
         for neither in [
+            "Genau",
+            "Klar",
             "Ja, aber erst morgen",
             "Ja oder nein",
             "Okay",
@@ -1909,6 +1949,15 @@ mod tests {
         assert_eq!(super::close_name("Schließe Outlook."), Some("Outlook".into()));
         assert_eq!(super::close_name("mach Opera zu"), Some("Opera".into()));
         assert_eq!(super::close_name("schließe den Tab"), None);
+        assert_eq!(super::close_name("Schließe den Papierkorb."), Some("Papierkorb".into()));
+        assert_eq!(
+            super::close_name("Schließe den Ordner Downloads"),
+            Some("Ordner Downloads".into())
+        );
+        assert!(empties_bin("Hey, lehre den Papierkorb."));
+        assert!(!empties_bin("Öffne den Papierkorb"));
+        assert!(needs_click("Den Papierkorb endgültig leeren: 3 Dateien").is_some());
+        assert!(needs_click("button \"Senden\"").is_none());
         assert_eq!(super::close_name("Fließe Chrome."), Some("Chrome".into()));
         assert_eq!(super::close_name("Schließe den Top."), None);
         assert_eq!(instant_english("Schließe den Tab in Chrome."), Some("close tab"));

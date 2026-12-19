@@ -1593,6 +1593,10 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
     if trash_file(text, mode, out) {
         return;
     }
+    if task::empties_bin(text) {
+        empty_bin(mode, out);
+        return;
+    }
     if let Some(name) = task::close_name(text) {
         if mode == Mode::DryRun || mode == Mode::Guide {
             out(format!("(Probe) Würde {name} schließen."));
@@ -1849,9 +1853,42 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
 /// Tasks that ended in an error or were aborted.
 static ABORTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// "Leere den Papierkorb": asked with the number of files, and only a click
+/// on "Ja" counts, because nothing brings them back.
+fn empty_bin(mode: Mode, out: &dyn Fn(String)) {
+    let n = match crate::trash::bin_count() {
+        Some(0) => {
+            out("» Der Papierkorb ist schon leer.".into());
+            return;
+        }
+        Some(1) => "1 Eintrag".to_string(),
+        Some(n) => format!("{n} Einträge"),
+        None => "alle Einträge".into(),
+    };
+    if mode == Mode::DryRun || mode == Mode::Guide {
+        out(format!("(Probe) Würde den Papierkorb leeren: {n}."));
+        return;
+    }
+    let yes = confirm(&freefall_client_core::protocol::ConfirmRequest {
+        confirm_id: "empty-bin".into(),
+        cmd_id: None,
+        summary: format!("Den Papierkorb endgültig leeren: {n}"),
+        countdown_s: 0.0,
+    });
+    out(if !yes {
+        "» Papierkorb nicht geleert.".into()
+    } else {
+        match crate::trash::empty_bin() {
+            Ok(()) => "» Der Papierkorb ist leer.".into(),
+            Err(e) => format!("» Nicht geleert: {e}"),
+        }
+    });
+}
+
 /// A request Windive does itself, so no correction for the running task.
 fn for_windive(text: &str) -> bool {
     task::close_name(text).is_some()
+        || task::empties_bin(text)
         || crate::trash::parse(&task::tidy(text)).is_some_and(|(name, _)| crate::trash::has_extension(&name))
 }
 
@@ -2636,11 +2673,10 @@ fn confirm(r: &freefall_client_core::protocol::ConfirmRequest) -> bool {
         what = format!("{what}\n{}", task::delete_text(&names));
     }
     let question = task::spoken_question(&what);
-    let money = task::costs_money(&what);
-    let hint = if money {
-        "\n(Kostet vielleicht Geld: bitte hier anklicken, ein gesprochenes „Ja“ reicht nicht.)"
-    } else {
-        "\n(Du kannst auch „Ja“ oder „Nein“ sagen.)"
+    let click = task::needs_click(&what);
+    let hint = match click {
+        Some(why) => format!("\n({why} Bitte hier anklicken, ein gesprochenes „Ja“ reicht nicht.)"),
+        None => "\n(Du kannst auch „Ja“ oder „Nein“ sagen.)".into(),
     };
     let text = wide(&format!(
         "Windive möchte jetzt:
@@ -2670,12 +2706,11 @@ fn confirm(r: &freefall_client_core::protocol::ConfirmRequest) -> bool {
     let keeper = keep_confirm_on_top(open.clone());
     // In Live the agent has the microphone and the voice: window only.
     if !live_running() {
-        *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question { asked, money });
+        *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question { asked, click });
         if settings::speak_on() {
-            crate::speak::say(&if money {
-                format!("{question} Das kostet vielleicht Geld. Bitte klick im Fenster.")
-            } else {
-                question.clone()
+            crate::speak::say(&match click {
+                Some(why) => format!("{question} {why} Bitte klick im Fenster."),
+                None => question.clone(),
             });
         }
     }
@@ -2722,7 +2757,8 @@ fn confirm(r: &freefall_client_core::protocol::ConfirmRequest) -> bool {
 #[derive(Clone, Copy, PartialEq)]
 struct Question {
     asked: Instant,
-    money: bool,
+    /// Why only a click on "Ja" counts.
+    click: Option<&'static str>,
 }
 
 static QUESTION: std::sync::Mutex<Option<Question>> = std::sync::Mutex::new(None);
@@ -2736,8 +2772,8 @@ fn answer_question(q: Question, text: &str, out: &dyn Fn(String)) -> bool {
     let Some(yes) = task::spoken_answer(text) else {
         return false;
     };
-    if yes && q.money {
-        out("Das kostet vielleicht Geld: bitte „Ja“ im Fenster anklicken.".into());
+    if yes && let Some(why) = q.click {
+        out(format!("{why} Bitte „Ja“ im Fenster anklicken."));
         if settings::speak_on() {
             crate::speak::say("Bitte klick dafür im Fenster auf Ja.");
         }

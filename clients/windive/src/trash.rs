@@ -6,8 +6,9 @@
 use std::path::{Path, PathBuf};
 
 use windows::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW,
-    SHFileOperationW,
+    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHERB_NOCONFIRMATION,
+    SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHFILEOPSTRUCTW, SHFileOperationW, SHQUERYRBINFO,
+    SHQueryRecycleBinW,
 };
 use windows::core::PCWSTR;
 
@@ -202,6 +203,30 @@ pub fn trash(path: &Path) -> Result<(), String> {
     } else {
         Err(format!("Windows hat das Löschen abgelehnt (Code {r})"))
     }
+}
+
+/// Files in the recycle bin.
+pub fn bin_count() -> Option<i64> {
+    let mut info = SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a sized struct; no path means every drive's bin.
+    unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info) }.ok()?;
+    Some(info.i64NumItems)
+}
+
+/// Empties it for good. Only after the user clicked "Ja".
+pub fn empty_bin() -> Result<(), String> {
+    // SAFETY: no window, no path (every drive); Windows asks nothing again.
+    unsafe {
+        SHEmptyRecycleBinW(
+            None,
+            PCWSTR::null(),
+            SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND,
+        )
+    }
+    .map_err(|e| e.message())
 }
 
 #[cfg(test)]
