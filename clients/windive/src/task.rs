@@ -150,6 +150,10 @@ pub fn instant_english(text: &str) -> Option<&'static str> {
         | "weiterscrollen"
         | "scrolle weiter runter"
         | "scroll weiter runter"
+        | "scrolle wieder runter"
+        | "scrolle weiter nach unten"
+        | "weiter runter"
+        | "weiter nach unten"
         | "runter"
         | "nach unten" => "scroll down",
         "scroll hoch" | "scrolle hoch" | "hochscrollen" | "nach oben scrollen" | "scroll nach oben"
@@ -170,6 +174,11 @@ pub fn instant_english(text: &str) -> Option<&'static str> {
         | "scrolle zum anfang"
         | "zum anfang"
         | "zum seitenanfang" => "to the top",
+        "scrolle weiter hoch"
+        | "scroll weiter hoch"
+        | "scrolle weiter nach oben"
+        | "weiter hoch"
+        | "weiter nach oben" => "scroll up",
         "scrolle wieder hoch" | "scroll wieder hoch" | "oben scrollen" | "scrolle wieder nach oben" => "scroll up",
         "seite runter" | "eine seite runter" | "bild runter" | "eine seite weiter" => "page down",
         "seite hoch" | "eine seite hoch" | "bild hoch" | "eine seite zurück" => "page up",
@@ -240,7 +249,10 @@ pub fn tidy(text: &str) -> String {
 
 /// First words speech recognition got wrong: no request starts with these.
 pub fn misheard(text: &str) -> String {
-    const HEARD: [(&str, &str); 5] = [
+    const HEARD: [(&str, &str); 8] = [
+        ("colle ", "scrolle "),
+        ("kolle ", "scrolle "),
+        ("scholle ", "scrolle "),
         ("fließe ", "schließe "),
         ("gließe ", "schließe "),
         ("fliesse ", "schließe "),
@@ -258,7 +270,11 @@ pub fn misheard(text: &str) -> String {
 
 /// "Schließe Outlook", "beende Opera", "mach Outlook zu": the app's name.
 pub fn close_name(text: &str) -> Option<String> {
-    let t = misheard(&tidy(text));
+    let mut t = misheard(&tidy(text));
+    // "Schließe, Opera" (19.12.2026).
+    if t.split_whitespace().next().is_some_and(|w| w.ends_with(',')) {
+        t = t.replacen(',', "", 1);
+    }
     let lower = t.to_lowercase();
     let mut name = None;
     for w in ["schließe ", "schliesse ", "schließ ", "beende ", "close ", "quit "] {
@@ -1285,6 +1301,10 @@ pub fn spoken_question(what: &str) -> String {
     if let Some(path) = line.strip_prefix("In den Papierkorb legen: ") {
         let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
         format!("Soll ich die Datei {file} in den Papierkorb legen?")
+    } else if line.starts_with("Den PC herunterfahren") {
+        "Soll ich den PC herunterfahren?".into()
+    } else if line.starts_with("Den PC neu starten") {
+        "Soll ich den PC neu starten?".into()
     } else if line.starts_with("Den Papierkorb endgültig leeren") {
         "Soll ich den Papierkorb endgültig leeren?".into()
     } else if line.starts_with("tippen: ") {
@@ -1381,7 +1401,7 @@ pub fn spoken_answer(text: &str) -> Option<bool> {
         || words.first().is_some_and(|w| {
             matches!(
                 w.as_str(),
-                "nein" | "nee" | "nö" | "ne" | "no" | "nope" | "nah" | "nain"
+                "nein" | "nee" | "nö" | "ne" | "no" | "nope" | "nah" | "nain" | "nine" | "nej" | "nei" | "найн" | "най"
             )
         })
     {
@@ -1390,8 +1410,9 @@ pub fn spoken_answer(text: &str) -> Option<bool> {
     match words.join(" ").as_str() {
         "nicht" | "lieber nicht" | "mach das nicht" | "bloß nicht" => Some(false),
         // "Yeah" is how speech recognition wrote a German "Ja" (19.12.2026).
-        "yeah" | "yeah yeah" | "yep" | "yup" | "ya" | "jah" | "jaa" | "jaja" | "jawohl" | "ja klar" | "ja genau"
-        | "ja natürlich" => Some(true),
+        // So is a lone Cyrillic "Я", which was dropped as noise.
+        "я" | "я я" | "yeah" | "yeah yeah" | "yep" | "yup" | "ya" | "jah" | "jaa" | "jaja" | "jawohl" | "ja klar"
+        | "ja genau" | "ja natürlich" => Some(true),
         "ja" | "ja ja" | "jo" | "jap" | "yes" | "ja mach" | "ja mach das" | "ja mach es" | "mach das" | "mach es"
         | "ja sollst du" | "ja erlauben" | "erlauben" | "ja darfst du" => Some(true),
         _ => None,
@@ -1485,10 +1506,17 @@ mod tests {
             q("In den Papierkorb legen: C:\\Users\\x\\Desktop\\a b.txt"),
             "Soll ich die Datei a b.txt in den Papierkorb legen?"
         );
-        for yes in ["Yeah.", "Ja.", "Ja, bitte!", "Ja, mach das.", "Okay, ja"] {
+        for yes in ["Я.", "Yeah.", "Ja.", "Ja, bitte!", "Ja, mach das.", "Okay, ja"] {
             assert_eq!(spoken_answer(yes), Some(true), "{yes}");
         }
-        for no in ["Nein.", "Nein, die andere Mail", "Stopp!", "Lieber nicht"] {
+        for no in [
+            "Nine.",
+            "Найн.",
+            "Nein.",
+            "Nein, die andere Mail",
+            "Stopp!",
+            "Lieber nicht",
+        ] {
             assert_eq!(spoken_answer(no), Some(false), "{no}");
         }
         for neither in [
@@ -1954,6 +1982,9 @@ mod tests {
             super::close_name("Schließe den Ordner Downloads"),
             Some("Ordner Downloads".into())
         );
+        assert_eq!(super::close_name("Schließe, Opera."), Some("Opera".into()));
+        assert_eq!(instant_english("Colle weiter runter"), Some("scroll down"));
+        assert_eq!(instant_english("Ich scrolle weiter hoch"), Some("scroll up"));
         assert!(empties_bin("Hey, lehre den Papierkorb."));
         assert!(!empties_bin("Öffne den Papierkorb"));
         assert!(needs_click("Den Papierkorb endgültig leeren: 3 Dateien").is_some());

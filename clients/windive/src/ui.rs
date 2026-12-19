@@ -1247,7 +1247,7 @@ fn enroll_take(pcm: Vec<u8>) {
                 // requests later (task::strip_wake).
                 let keys = keys();
                 let _ = &keys;
-                let spoken = hear(&takes[0]).unwrap_or_default();
+                let spoken = hear(&takes[0], false).unwrap_or_default();
                 format!("learned:{info}\t{spoken}")
             }
             Err(e) => format!("learnerror:{e}"),
@@ -1853,6 +1853,62 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
 /// Tasks that ended in an error or were aborted.
 static ABORTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Seconds between the "Ja" and the PC going down, to think again.
+const POWER_WAIT: u64 = 8;
+
+/// "Fahre den PC herunter": asked, then counted down; "Stopp" or Esc keeps
+/// the PC on.
+fn power(p: crate::quick::Power, mode: Mode, out: &dyn Fn(String)) {
+    use crate::quick::Power::*;
+    let (what, doing) = match p {
+        Shutdown => ("Den PC herunterfahren", "Der PC fährt herunter"),
+        Restart => ("Den PC neu starten", "Der PC startet neu"),
+        Sleep => ("Den PC in den Energiesparmodus schicken", "Der PC geht schlafen"),
+        Hibernate => ("Den PC in den Ruhezustand schicken", "Der PC geht in den Ruhezustand"),
+    };
+    if mode == Mode::DryRun || mode == Mode::Guide {
+        out(format!("(Probe) Würde: {what}."));
+        return;
+    }
+    // Sleeping loses nothing and is not asked.
+    let asks = matches!(p, Shutdown | Restart);
+    if asks {
+        let yes = confirm(&freefall_client_core::protocol::ConfirmRequest {
+            confirm_id: "power".into(),
+            cmd_id: None,
+            summary: format!("{what}. Offene Programme werden geschlossen."),
+            countdown_s: 0.0,
+        });
+        if !yes {
+            out("» Der PC bleibt an.".into());
+            return;
+        }
+    }
+    let wait = if asks { POWER_WAIT } else { 3 };
+    out(format!("⏻ {doing} in {wait} Sekunden. „Stopp“ oder Esc bricht ab."));
+    if settings::speak_on() {
+        crate::speak::say(&format!("{doing}. Sag Stopp, wenn nicht."));
+    }
+    let stops = freefall_client_core::runner::stops();
+    let start = Instant::now();
+    // Forget an Esc from before; from here a short tap counts too.
+    // SAFETY: plain key state query.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) };
+    while start.elapsed() < Duration::from_secs(wait) {
+        // SAFETY: plain key state query.
+        let esc = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) } != 0;
+        if esc || freefall_client_core::runner::stops() != stops {
+            crate::speak::stop();
+            out("» Abgebrochen. Der PC bleibt an.".into());
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if let Err(e) = crate::act::power(p) {
+        out(format!("» Das ging nicht: {e}"));
+    }
+}
+
 /// "Leere den Papierkorb": asked with the number of files, and only a click
 /// on "Ja" counts, because nothing brings them back.
 fn empty_bin(mode: Mode, out: &dyn Fn(String)) {
@@ -1888,6 +1944,7 @@ fn empty_bin(mode: Mode, out: &dyn Fn(String)) {
 /// A request Windive does itself, so no correction for the running task.
 fn for_windive(text: &str) -> bool {
     task::close_name(text).is_some()
+        || crate::quick::power(text).is_some()
         || task::empties_bin(text)
         || crate::trash::parse(&task::tidy(text)).is_some_and(|(name, _)| crate::trash::has_extension(&name))
 }
@@ -2195,6 +2252,7 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
             out("Bildschirm gesperrt.".into());
             act::lock();
         }
+        Power(p) => power(p, mode, out),
         VolumeSet(n) => {
             if act::set_volume(n) {
                 out(format!("🔊 Lautstärke {n} %."));
@@ -2704,15 +2762,15 @@ fn confirm(r: &freefall_client_core::protocol::ConfirmRequest) -> bool {
     CONFIRM_BOX.store(0, std::sync::atomic::Ordering::Relaxed);
     let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let keeper = keep_confirm_on_top(open.clone());
-    // In Live the agent has the microphone and the voice: window only.
-    if !live_running() {
-        *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question { asked, click });
-        if settings::speak_on() {
-            crate::speak::say(&match click {
-                Some(why) => format!("{question} {why} Bitte klick im Fenster."),
-                None => question.clone(),
-            });
-        }
+    // In Live too: voice.rs takes the microphone and the voice from the
+    // agent while the question is open. The answer counted only as a click
+    // there, and a spoken "Ja" went to the agent instead (19.12.2026).
+    *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question { asked, click });
+    if settings::speak_on() {
+        crate::speak::say(&match click {
+            Some(why) => format!("{question} {why} Bitte klick im Fenster."),
+            None => question.clone(),
+        });
     }
     let answer = unsafe {
         let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONQUESTION);
@@ -3059,10 +3117,12 @@ fn ollama_models() -> Vec<String> {
 
 /// Speech to text: on this PC when that is switched on and set up, else
 /// through the cloud service a key reaches.
-fn hear(pcm: &[u8]) -> Result<String, String> {
+///
+/// `answer`: a yes or no is expected.
+fn hear(pcm: &[u8], answer: bool) -> Result<String, String> {
     let py = python().ok_or("Freefall-Gehirn nicht gefunden")?;
     if settings::local_stt_on() && crate::localstt::ready() {
-        return crate::localstt::transcribe(&py, brain_src().as_deref(), pcm);
+        return crate::localstt::transcribe(&py, brain_src().as_deref(), pcm, answer);
     }
     let keys = keys();
     match audio::stt_spec(|n| keys.iter().any(|(m, _)| *m == n)) {
@@ -3221,7 +3281,15 @@ fn toggle_live(main: HWND) {
         let ears = {
             let stop = stop.clone();
             let play = settings::speak_on();
-            std::thread::spawn(move || crate::voice::run(stop, play, |e| post_box(main_raw, WM_LINE, e)))
+            std::thread::spawn(move || {
+                crate::voice::run(
+                    stop,
+                    play,
+                    |e| post_box(main_raw, WM_LINE, e),
+                    || question().is_some(),
+                    |pcm| live_answer(pcm, main_raw),
+                )
+            })
         };
         let a = Args {
             brain: BRAIN_URL.into(),
@@ -3237,7 +3305,16 @@ fn toggle_live(main: HWND) {
         };
         let ask: freefall_client_core::session::Confirmer = Box::new(confirm);
         let token = OWNER_TOKEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut power: Option<String> = None;
         let result = freefall_windows::run_real_with(&a, Some(ask), token, |line| {
+            // "Fahre den PC herunter": Windive does that itself, with its own
+            // question; the agent would hunt for the button in the start menu.
+            if let Some(said) = line.strip_prefix("live.user: ")
+                && crate::quick::power(&task::tidy(said)).is_some()
+            {
+                power = Some(said.to_string());
+                steer(Steer::Stop);
+            }
             // "Stopp", "Tschüss", "Danke, das war's" end the session: the
             // model only said "ich halte an" and went on listening.
             if let Some(said) = line.strip_prefix("live.user: ")
@@ -3259,6 +3336,9 @@ fn toggle_live(main: HWND) {
         // SAFETY: plain post to the main window.
         unsafe {
             let _ = PostMessageW(Some(hwnd(main_raw)), WM_DONE, WPARAM(0), LPARAM(0));
+        }
+        if let Some(text) = power {
+            post_box(main_raw, WM_RUN_TEXT, text);
         }
     });
 }
@@ -3301,7 +3381,7 @@ fn submit_voice(pcm: Vec<u8>, heard_freely: bool) {
     companion::set_mood(Mood::Thinking);
     std::thread::spawn(move || {
         let out = |s: String| post_box(main, WM_LINE, s);
-        let heard = hear(&pcm).map(without_wake_words);
+        let heard = hear(&pcm, false).map(without_wake_words);
         match heard {
             Ok(text) if !task::plausible_speech(&text) => {
                 if !heard_freely {
@@ -3359,6 +3439,26 @@ fn busy_in_drive() -> bool {
     s.busy && s.mode == Mode::Drive
 }
 
+/// Words said in Live while a question is open: its answer or nothing.
+fn live_answer(pcm: Vec<u8>, main: isize) {
+    let Some(q) = question() else { return };
+    std::thread::spawn(move || {
+        let out = |s: String| post_box(main, WM_LINE, s);
+        match hear(&pcm, true) {
+            Ok(text) if answer_question(q, &text, &out) => {}
+            Ok(text) => not_an_answer(q, &text, &out),
+            Err(e) => out(e),
+        }
+    });
+}
+
+/// What was said is neither yes nor no: say so, unless it was noise.
+fn not_an_answer(q: Question, text: &str, out: &dyn Fn(String)) {
+    if question() == Some(q) && task::plausible_speech(text) {
+        out(format!("Gehört: „{text}“. Bitte nur „Ja“ oder „Nein“ sagen."));
+    }
+}
+
 /// Said during a task: transcribe it and hand it to that task, as a
 /// correction, or as a stop for "Stopp".
 fn steer_voice(pcm: Vec<u8>, main: isize, heard_freely: bool) {
@@ -3373,7 +3473,7 @@ fn steer_voice(pcm: Vec<u8>, main: isize, heard_freely: bool) {
     });
     std::thread::spawn(move || {
         let out = |s: String| post_box(main, WM_LINE, s);
-        let heard = hear(&pcm).map(without_wake_words);
+        let heard = hear(&pcm, asked.is_some()).map(without_wake_words);
         let heard = match (heard, asked) {
             (Ok(text), Some(q)) if answer_question(q, &text, &out) => {
                 // "Nein, die andere Mail": the rest is a correction.
@@ -3385,9 +3485,7 @@ fn steer_voice(pcm: Vec<u8>, main: isize, heard_freely: bool) {
                 Ok(text)
             }
             (Ok(text), Some(q)) if question() == Some(q) => {
-                if task::plausible_speech(&text) {
-                    out(format!("Gehört: „{text}“. Bitte nur „Ja“ oder „Nein“ sagen."));
-                }
+                not_an_answer(q, &text, &out);
                 return;
             }
             (heard, _) => heard,

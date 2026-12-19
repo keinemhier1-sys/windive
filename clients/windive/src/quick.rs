@@ -53,6 +53,7 @@ pub enum Quick {
     ListClear(String),
     Screenshot,
     Lock,
+    Power(Power),
     /// "Lautstärke auf 30": the master volume in percent.
     VolumeSet(u32),
     /// "Klick auf Speichern": a control by name in the window in front.
@@ -63,6 +64,62 @@ pub enum Quick {
     HideNumbers,
     /// "Klick 3" after "Nummern zeigen".
     PressNumber(usize),
+}
+
+/// What is done to the PC itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Power {
+    Shutdown,
+    Restart,
+    Sleep,
+    Hibernate,
+}
+
+/// "Fahre den PC herunter", "Computer ausschalten", "starte den Rechner neu".
+/// Every word must belong to it: "Wie fahre ich den PC herunter" does not.
+pub fn power(text: &str) -> Option<Power> {
+    let t = norm_keep(text);
+    let mut machine = false;
+    let mut said: Vec<&str> = Vec::new();
+    for w in t.split(' ') {
+        match w {
+            "pc" | "computer" | "rechner" | "laptop" | "notebook" | "windows" | "system" => machine = true,
+            "den" | "das" | "der" | "dem" | "mein" | "meinen" | "bitte" | "jetzt" | "mal" | "sofort" | "komplett"
+            | "ganz" | "dann" | "und" => {}
+            w => said.push(w),
+        }
+    }
+    match said.join(" ").as_str() {
+        "fahre herunter" | "fahr herunter" | "fahre runter" | "fahr runter" | "herunterfahren" | "runterfahren"
+        | "fahre hinunter" => Some(Power::Shutdown),
+        _ if !machine => None,
+        "schalte aus" | "schalt aus" | "ausschalten" | "abschalten" | "schalte ab" | "schalt ab" | "mach aus"
+        | "mache aus" | "aus" | "ausmachen" | "herunter" | "runter" | "fahren herunter" => Some(Power::Shutdown),
+        "starte neu" | "start neu" | "neu starten" | "neustarten" | "neustart" => Some(Power::Restart),
+        "in energiesparmodus"
+        | "schicke in energiesparmodus"
+        | "schick in energiesparmodus"
+        | "versetze in energiesparmodus"
+        | "setze in energiesparmodus"
+        | "in standby"
+        | "standby"
+        | "energiesparmodus"
+        | "energie sparen"
+        | "schlafen legen"
+        | "schlafen"
+        | "leg schlafen"
+        | "lege schlafen"
+        | "schicke schlafen"
+        | "schick schlafen"
+        | "in schlafmodus" => Some(Power::Sleep),
+        "ruhezustand"
+        | "in ruhezustand"
+        | "versetze in ruhezustand"
+        | "schicke in ruhezustand"
+        | "schick in ruhezustand"
+        | "setze in ruhezustand" => Some(Power::Hibernate),
+        _ => None,
+    }
 }
 
 /// Lower case, words only, politeness at the start gone, but nothing cut
@@ -339,6 +396,9 @@ fn own_words(text: &str, line: &str) -> String {
 
 fn parse_words(text: &str) -> Option<Quick> {
     use Quick::*;
+    if let Some(p) = power(text) {
+        return Some(Power(p));
+    }
     if let Some((said, result)) = calc(text) {
         return Some(Calc { said, result });
     }
@@ -1336,6 +1396,31 @@ mod tests {
         );
         assert_eq!(parse("Mach einen Screenshot"), Some(Screenshot));
         assert_eq!(parse("Sperre den Bildschirm"), Some(Lock));
+        for (t, p) in [
+            ("Fahre den PC herunter.", super::Power::Shutdown),
+            ("Fahr den Computer runter", super::Power::Shutdown),
+            ("PC ausschalten", super::Power::Shutdown),
+            ("Mach den Rechner aus", super::Power::Shutdown),
+            ("Schalte bitte den PC aus!", super::Power::Shutdown),
+            ("Herunterfahren", super::Power::Shutdown),
+            ("Starte den PC neu", super::Power::Restart),
+            ("Windows neu starten", super::Power::Restart),
+            ("Schicke den PC in den Energiesparmodus", super::Power::Sleep),
+            ("Versetze den PC in den Ruhezustand", super::Power::Hibernate),
+        ] {
+            assert_eq!(parse(t), Some(Power(p)), "{t}");
+        }
+        for t in [
+            "Wie fahre ich den PC herunter",
+            "Fahre den PC nicht herunter",
+            "Öffne den Rechner",
+            "Schalte die Musik aus",
+            "Ausschalten",
+            "PC",
+            "Schreibe PC ausschalten",
+        ] {
+            assert!(super::power(t).is_none(), "{t}");
+        }
         assert_eq!(parse("Lautstärke auf 30 Prozent"), Some(VolumeSet(30)));
         assert_eq!(parse("Lautstärke auf zwanzig"), Some(VolumeSet(20)));
     }

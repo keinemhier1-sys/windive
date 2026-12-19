@@ -87,7 +87,7 @@ Im Menü am Symbol unter **„KI-Modus“** wählst du, wie Windive denkt:
 - **Wetter:** „Wie ist das Wetter in Hamburg?“ über wttr.in.
 - **Listen:** Einkaufsliste, Aufgabenliste, Merkliste: hinzufügen, vorlesen, leeren.
 - **Erinnerungen und Timer:** „Erinnere mich in 20 Minuten an die Wäsche“, „Erinnere mich um 9:30 an die Tabletten“. Sie überstehen einen Neustart.
-- **Medien und System:** Pause, nächster Titel, lauter, stumm, „Lautstärke auf 30“, Bildschirmfoto, Bildschirm sperren.
+- **Medien und System:** Pause, nächster Titel, lauter, stumm, „Lautstärke auf 30“, Bildschirmfoto, Bildschirm sperren, PC herunterfahren, neu starten oder schlafen legen (mit Rückfrage und Countdown).
 - **Vorlesen:** „Lies das vor“ liest den markierten Text.
 - **Nochmal:** wiederholt den letzten Auftrag.
 - **Umrechnen:** „5 Meilen in Kilometer“, „100 Fahrenheit in Celsius“, Kilo und Pfund, Liter und Gallonen, km/h und mph.
@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9.21** | gesprochenes Ja/Nein wird zuverlässig verstanden, auch in Live; PC herunterfahren, neu starten, schlafen legen per Sprache |
 | **0.9.20** | Ein als „Yeah“ verstandenes „Ja“ zählt; Ordnerfenster lassen sich beim Namen schließen („Schließe den Papierkorb“); „Leere den Papierkorb“ fragt vorher und braucht einen Klick |
 | **0.9.19** | „Okay, …“ oder „Ja gut, dann …“ vor einem Auftrag stört nicht mehr; ein schnelles „Ja“ oder „Nein“ wird sofort gehört, mit Headset sogar in die Frage hinein; „Stopp“ ohne laufenden Auftrag ist kein Auftrag |
 | **0.9.18** | Unsichtbare Hilfsfenster werden nie mehr zum Zielprogramm („der Bildschirm ist schwarz“); Dateien zum Löschen werden so gefunden, wie man sie spricht („Hallo Welt.Text“, „Hallo Welt-Textdatei“) |

@@ -87,7 +87,7 @@ In the tray menu under **"KI-Modus"** you choose how Windive thinks:
 - **Weather** for any place through wttr.in.
 - **Lists:** shopping, to-do and notes lists: add, read out, clear.
 - **Reminders and timers** that survive a restart.
-- **Media and system:** pause, next track, louder, mute, "volume to 30", screenshot, lock the screen.
+- **Media and system:** pause, next track, louder, mute, "volume to 30", screenshot, lock the screen, shut down, restart or sleep (asks first, with a countdown).
 - **Read aloud** the selected text.
 - **Again** repeats the last task.
 - **Convert units:** "5 miles in kilometers", "100 Fahrenheit in Celsius", kg and pounds, liters and gallons, km/h and mph.
@@ -157,6 +157,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.9.21** | spoken yes/no is understood reliably, in Live too; shut down, restart, sleep by voice |
 | **0.9.20** | A "Ja" written down as "Yeah" counts; folder windows are closed by name ("Schließe den Papierkorb"); "Leere den Papierkorb" asks first and wants a click |
 | **0.9.19** | "Okay, …", "Ja gut, dann …" before a request no longer matter; a quick "Ja" or "Nein" is heard at once, with a headset even into the question; "Stopp" with nothing running is no task |
 | **0.9.18** | Invisible helper windows are never taken as the app to work in ("the screen is black"); files to delete are found the way they are spoken ("Hallo Welt.Text", "Hallo Welt-Textdatei") |

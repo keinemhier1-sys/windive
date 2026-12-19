@@ -111,6 +111,41 @@ pub fn lock() {
     }
 }
 
+/// Shut down, restart, sleep or hibernate. Nothing is forced: a program with
+/// unsaved work holds Windows up and asks, as from the start menu.
+pub fn power(p: crate::quick::Power) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Err("Testfassung, der PC bleibt an.".into());
+    }
+    use crate::quick::Power::*;
+    let args: &[&str] = match p {
+        Shutdown => &["/s", "/hybrid", "/t", "0"],
+        Restart => &["/r", "/t", "0"],
+        Sleep | Hibernate => {
+            // SAFETY: plain call; not forced, wake events stay on.
+            let ok = unsafe { windows::Win32::System::Power::SetSuspendState(p == Hibernate, false, false) };
+            return if ok {
+                Ok(())
+            } else {
+                Err(windows::core::Error::from_thread().message())
+            };
+        }
+    };
+    let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+        .join(r"System32\shutdown.exe");
+    use std::os::windows::process::CommandExt;
+    let o = std::process::Command::new(exe)
+        .args(args)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .map_err(|e| e.to_string())?;
+    if o.status.success() {
+        Ok(())
+    } else {
+        Err(format!("shutdown.exe meldet {}", o.status.code().unwrap_or(-1)))
+    }
+}
+
 pub const VK_PLAY_PAUSE: u16 = 0xB3;
 pub const VK_NEXT_TRACK: u16 = 0xB0;
 pub const VK_PREV_TRACK: u16 = 0xB1;

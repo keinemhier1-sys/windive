@@ -116,7 +116,14 @@ impl Drop for Server {
 static SERVER: Mutex<Option<Server>> = Mutex::new(None);
 
 fn start(python: &Path, src: Option<&Path>) -> Result<Server, String> {
+    // Spoken once by the Windows voice; without it answers are heard like
+    // everything else.
+    let carrier = models_root()
+        .map(|r| r.join("windive-antwort.wav"))
+        .filter(|f| f.is_file() || crate::speak::to_file("Die Antwort ist:", f).is_ok())
+        .unwrap_or_default();
     let mut child = command(python, src, "serve")?
+        .arg(carrier)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -149,14 +156,16 @@ pub fn stop() {
 }
 
 /// PCM16 24 kHz mono to text, on this PC.
-pub fn transcribe(python: &Path, src: Option<&Path>, pcm: &[u8]) -> Result<String, String> {
+/// `answer`: a yes or no is expected (py/stt.py).
+pub fn transcribe(python: &Path, src: Option<&Path>, pcm: &[u8], answer: bool) -> Result<String, String> {
     let mut guard = SERVER.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = Some(start(python, src)?);
     }
     let s = guard.as_mut().ok_or("keine Spracherkennung")?;
     let result = (|| -> std::io::Result<String> {
-        s.stdin.write_all(&(pcm.len() as u32).to_le_bytes())?;
+        s.stdin
+            .write_all(&(pcm.len() as u32 | (u32::from(answer) << 31)).to_le_bytes())?;
         s.stdin.write_all(pcm)?;
         s.stdin.flush()?;
         let mut line = String::new();
@@ -177,18 +186,46 @@ pub fn transcribe(python: &Path, src: Option<&Path>, pcm: &[u8]) -> Result<Strin
 
 #[cfg(test)]
 mod tests {
+    /// Every WAV in the folder, said as an answer:
+    /// `WINDIVE_STT_DIR=ordner cargo test -- --ignored answers`.
+    #[test]
+    #[ignore = "needs the model and recordings"]
+    fn short_answers_come_out_in_german() {
+        let python = crate::ui::python().expect("python");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src");
+        let dir = std::env::var("WINDIVE_STT_DIR").expect("WINDIVE_STT_DIR");
+        let mut n = 0;
+        for f in std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()) {
+            let want = match f.file_name().and_then(|n| n.to_str()) {
+                Some(n) if n.starts_with("ja") => Some(true),
+                Some(n) if n.starts_with("nein") => Some(false),
+                _ => continue,
+            };
+            let wav = std::fs::read(&f).unwrap();
+            // The pre-roll before the word and the pause after it.
+            let mut pcm = vec![0; 28_800];
+            pcm.extend_from_slice(&wav[44..]);
+            pcm.extend(std::iter::repeat_n(0, 38_400));
+            let text = super::transcribe(&python, Some(&src), &pcm, true).unwrap();
+            assert_eq!(crate::task::spoken_answer(&text), want, "{f:?}: {text}");
+            n += 1;
+        }
+        assert!(n > 0);
+        super::stop();
+    }
+
     /// Installs the packages (model already on the PC) and recognizes a
     /// German sentence: `WINDIVE_STT_WAV=satz.wav cargo test -- --ignored`.
     #[test]
     #[ignore = "downloads packages and needs the model"]
     fn recognizes_a_german_sentence_on_this_pc() {
         let wav = std::fs::read(std::env::var("WINDIVE_STT_WAV").expect("WINDIVE_STT_WAV")).unwrap();
-        let python = std::path::PathBuf::from(r"C:\Program Files\Freefall\brain\python\python.exe");
+        let python = crate::ui::python().expect("python");
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src");
         super::install(&python, Some(&src), |_| {}).unwrap();
         assert!(super::ready());
         let t = std::time::Instant::now();
-        let text = super::transcribe(&python, Some(&src), &wav[44..]).unwrap();
+        let text = super::transcribe(&python, Some(&src), &wav[44..], false).unwrap();
         eprintln!("{text:?} in {:?}", t.elapsed());
         assert!(text.contains("Rechner") && text.contains("Tabletten"), "{text}");
         super::stop();

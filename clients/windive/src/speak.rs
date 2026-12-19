@@ -108,6 +108,46 @@ pub fn stop() {
     }
 }
 
+/// `text` in a German voice into a WAV file (24 kHz mono PCM16), unheard.
+pub fn to_file(text: &str, path: &std::path::Path) -> windows::core::Result<()> {
+    use windows::Win32::Media::Audio::{WAVE_FORMAT_PCM, WAVEFORMATEX};
+    use windows::Win32::Media::Speech::{ISpStream, SPF_IS_XML, SPFM_CREATE_ALWAYS, SpStream};
+    // SPDFID_WaveFormatEx (sapi.h)
+    const WAVE: windows::core::GUID = windows::core::GUID::from_u128(0xc31adbae_527f_4ff5_a230_f62bb61ff70c);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let file: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
+    let xml: Vec<u16> = format!("<voice required=\"Language=407\">{text}</voice>")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let fmt = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: 1,
+        nSamplesPerSec: 24_000,
+        nAvgBytesPerSec: 48_000,
+        nBlockAlign: 2,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    // SAFETY: COM on this thread; NUL-terminated strings and a valid format
+    // that outlive the calls (the speech is synchronous).
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let voice: ISpVoice = CoCreateInstance(&SpVoice, None, CLSCTX_ALL)?;
+        let stream: ISpStream = CoCreateInstance(&SpStream, None, CLSCTX_ALL)?;
+        stream.BindToFile(PCWSTR(file.as_ptr()), SPFM_CREATE_ALWAYS, Some(&WAVE), Some(&fmt), 0)?;
+        voice.SetOutput(&stream, false)?;
+        let spoken = voice.Speak(PCWSTR(xml.as_ptr()), SPF_IS_XML.0 as u32, None);
+        stream.Close()?;
+        if spoken.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        spoken
+    }
+}
+
 /// Markdown and arrows read badly: plain words only.
 fn clean(text: &str) -> String {
     text.chars()

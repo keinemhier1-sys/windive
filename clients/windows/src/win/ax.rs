@@ -438,7 +438,7 @@ impl WinAx {
             });
         }
         // SAFETY: pattern calls on a live element of the bound target.
-        unsafe {
+        let done = unsafe {
             match &act {
                 UiaAct::Invoke => live
                     .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
@@ -460,8 +460,25 @@ impl WinAx {
                     .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                     .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
             }
+        };
+        // "Not in this state" (an account menu that is open already): nothing
+        // was done. The page's own click may still work; if not, the agent
+        // looks again instead of the task ending there (19.12.2026, "Öffne
+        // mein Profil").
+        const INVALID_OPERATION: i32 = 0x8013_1509_u32 as i32;
+        if let Err(e) = &done
+            && e.code().0 == INVALID_OPERATION
+            && matches!(act, UiaAct::Invoke | UiaAct::Expand | UiaAct::Toggle | UiaAct::Select)
+        {
+            // SAFETY: the same live element.
+            unsafe {
+                live.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
+                    .and_then(|p| p.DoDefaultAction())
+            }
+            .map_err(|_| "stale_target")?;
+            return Ok(UiaAct::DefaultAction.via());
         }
-        .map_err(err("act"))?;
+        done.map_err(err("act"))?;
         Ok(act.via())
     }
 }

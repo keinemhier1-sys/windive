@@ -114,9 +114,60 @@ impl Drop for Player {
     }
 }
 
+/// Louder than this (percent) twice in a row: the answer begins.
+const ANSWER_PEAK: u32 = 8;
+/// Quiet this long after it: the answer is over.
+const ANSWER_QUIET: Duration = Duration::from_millis(800);
+const ANSWER_MAX: Duration = Duration::from_secs(6);
+
+/// The answer to an open question, taken from the Live microphone.
+#[derive(Default)]
+struct AnswerEar {
+    pcm: Vec<u8>,
+    loud: u8,
+    /// When it began, and when it was last loud.
+    spoke: Option<(Instant, Instant)>,
+}
+
+impl AnswerEar {
+    fn push(&mut self, pcm: &[u8], now: Instant) -> Option<Vec<u8>> {
+        if pcm.is_empty() {
+            return None;
+        }
+        self.pcm.extend_from_slice(pcm);
+        let loud = crate::audio::peak_percent(pcm) >= ANSWER_PEAK;
+        self.loud = if loud { self.loud.saturating_add(1) } else { 0 };
+        match &mut self.spoke {
+            None if self.loud >= 2 => self.spoke = Some((now, now)),
+            None => {
+                // Half a second before the first loud word is kept.
+                let cut = self.pcm.len().saturating_sub(RATE as usize) & !1;
+                self.pcm.drain(..cut);
+            }
+            Some((began, last)) => {
+                if loud {
+                    *last = now;
+                }
+                if now - *last >= ANSWER_QUIET || now - *began >= ANSWER_MAX {
+                    return Some(std::mem::take(self).pcm);
+                }
+            }
+        }
+        None
+    }
+}
+
 /// Microphone in, voice out, until `stop`. `play`: whether the voice is
-/// heard ("Antworten vorlesen"). Errors go to `say`.
-pub fn run(stop: Arc<AtomicBool>, play: bool, say: impl Fn(String)) {
+/// heard ("Antworten vorlesen"). Errors go to `say`. While a question of
+/// Windive's is open (`asked`) the model hears nothing and is silent, and
+/// what the user says goes to `answer`.
+pub fn run(
+    stop: Arc<AtomicBool>,
+    play: bool,
+    say: impl Fn(String),
+    asked: impl Fn() -> bool,
+    answer: impl Fn(Vec<u8>),
+) {
     use freefall_client_core::runner::{live_feed, live_hushed, live_voice};
     let mut player = if play {
         match Player::open() {
@@ -137,14 +188,21 @@ pub fn run(stop: Arc<AtomicBool>, play: bool, say: impl Fn(String)) {
     let mut echo: Vec<u32> = Vec::new();
     let mut loud = 0u8;
     let mut mic_said = false;
+    let mut answer_ear = AnswerEar::default();
+    let mut was_asked = false;
     while !stop.load(Relaxed) {
         let hushed = live_hushed();
         let voice = live_voice();
+        let asking = asked();
+        if asking != was_asked {
+            was_asked = asking;
+            answer_ear = AnswerEar::default();
+        }
         if let Some(p) = player.as_mut() {
-            if hushed {
+            if hushed || asking {
                 p.hush();
             }
-            if !voice.is_empty() {
+            if !voice.is_empty() && !asking {
                 p.play(voice);
             }
             if p.reap() {
@@ -179,7 +237,15 @@ pub fn run(stop: Arc<AtomicBool>, play: bool, say: impl Fn(String)) {
                 headset = crate::act::output_is_headset();
                 headset_checked = Instant::now();
             }
-            if headset || Instant::now() >= deaf_until {
+            if asking {
+                if headset || (Instant::now() >= deaf_until && !crate::speak::speaking()) {
+                    if let Some(pcm) = answer_ear.push(&pcm, Instant::now()) {
+                        answer(pcm);
+                    }
+                } else {
+                    answer_ear = AnswerEar::default();
+                }
+            } else if headset || Instant::now() >= deaf_until {
                 echo.clear();
                 loud = 0;
                 live_feed(&pcm);
@@ -201,7 +267,35 @@ pub fn run(stop: Arc<AtomicBool>, play: bool, say: impl Fn(String)) {
 
 #[cfg(test)]
 mod barge_tests {
-    use super::barging_in;
+    use super::{AnswerEar, barging_in};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_answer_in_live_is_cut_out_of_the_silence() {
+        let poll = |peak: i16| peak.to_le_bytes().repeat(1200); // 50 ms
+        let mut ear = AnswerEar::default();
+        let t = Instant::now();
+        let mut got = None;
+        for i in 0..80u32 {
+            let p = if (40..45).contains(&i) { 8000 } else { 50 };
+            if let Some(pcm) = ear.push(&poll(p), t + Duration::from_millis(50 * u64::from(i))) {
+                got = Some((i, pcm));
+                break;
+            }
+        }
+        let (i, pcm) = got.expect("heard");
+        assert_eq!(i, 60, "0.8 s after the last loud poll");
+        assert!(pcm.len() < 24_000 * 2 * 2, "the long silence before it is gone");
+        // One click is no answer.
+        let mut ear = AnswerEar::default();
+        for i in 0..60u32 {
+            let p = if i == 20 { 20_000 } else { 50 };
+            assert!(
+                ear.push(&poll(p), t + Duration::from_millis(50 * u64::from(i)))
+                    .is_none()
+            );
+        }
+    }
 
     #[test]
     fn a_close_voice_breaks_through_and_the_echo_does_not() {
