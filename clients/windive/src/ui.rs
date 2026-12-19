@@ -1499,6 +1499,8 @@ fn trash_file(text: &str, mode: Mode, out: &dyn Fn(String)) -> bool {
     };
     let found = crate::trash::find(std::path::Path::new(&home), &name, dir);
     let path = match found.as_slice() {
+        // "Lösche die markierte Datei": not a name, a task for the model.
+        [] if !crate::trash::has_extension(&name) => return false,
         [] => {
             let place = dir.map_or("auf dem Desktop, in Downloads oder Dokumente".into(), |d| {
                 format!("in {d}")
@@ -1530,7 +1532,10 @@ fn trash_file(text: &str, mode: Mode, out: &dyn Fn(String)) -> bool {
         "» Nicht gelöscht.".into()
     } else {
         match crate::trash::trash(&path) {
-            Ok(()) => format!("» „{name}“ liegt im Papierkorb."),
+            Ok(()) => format!(
+                "» „{}“ liegt im Papierkorb.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ),
             Err(e) => format!("» Nicht gelöscht: {e}"),
         }
     });

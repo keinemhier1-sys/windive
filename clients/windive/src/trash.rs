@@ -20,25 +20,67 @@ const PLACES: [(&str, &str); 5] = [
     ("dokumenten", "Documents"),
 ];
 
-/// The file name and, when said, the folder. Only a whole request for one
-/// file with its extension; anything else stays a task for the model.
+/// The file's name as it was said and, when said, the folder. Only a whole
+/// request for one file: "Datei" or an extension is in it. Anything else
+/// stays a task for the model. Speech recognition writes "Hallo Welt.Text",
+/// "Hallo Welt-Textdatei", "HalloWelt.text" (19.12.2026): `find` copes.
 pub fn parse(text: &str) -> Option<(String, Option<&'static str>)> {
     let t = text.trim().trim_end_matches(['.', '!', '?']).trim();
     let t = t.strip_suffix(" bitte").unwrap_or(t);
+    // Lower-casing keeps the byte length of the German letters used here.
+    let mut t = t;
+    let mut place = None;
+    // "Gehe zum Desktop und lösche …"
+    if let Some((first, rest)) = t.split_once(" und ") {
+        let first = first.to_lowercase();
+        if let Some((_, dir)) = PLACES.iter().find(|(said, _)| {
+            [
+                "gehe zum ",
+                "geh zum ",
+                "gehe auf den ",
+                "geh auf den ",
+                "gehe zu ",
+                "geh zu ",
+            ]
+            .iter()
+            .any(|g| first == format!("{g}{said}"))
+        }) {
+            place = Some(*dir);
+            t = rest;
+        }
+    }
     let low = t.to_lowercase();
-    let lead = [
-        "lösche die datei ",
-        "lösch die datei ",
-        "lösche bitte die datei ",
-        "lösch bitte die datei ",
-        "bitte lösche die datei ",
-        "bitte lösch die datei ",
+    if low.len() != t.len() {
+        return None;
+    }
+    let start = [
+        "bitte lösche ",
+        "bitte lösch ",
+        "lösche bitte ",
+        "lösch bitte ",
+        "lösche ",
+        "lösch ",
     ]
     .iter()
-    .find(|l| low.starts_with(*l))?;
-    // Lower-casing keeps the byte length of the German letters used here.
-    let mut name = t.get(lead.len()..)?.trim().to_string();
-    let mut place = None;
+    .find(|l| low.starts_with(*l))
+    .map(|l| l.len());
+    let t = match start {
+        Some(n) => t.get(n..)?,
+        // "Die Datei einkauf.txt löschen"
+        None => t.get(..low.strip_suffix(" löschen")?.len())?,
+    };
+    let low = t.to_lowercase();
+    let (article, is_file) = [
+        ("die datei ", true),
+        ("die textdatei ", true),
+        ("die ", false),
+        ("das ", false),
+        ("den ", false),
+    ]
+    .into_iter()
+    .find(|(a, _)| low.starts_with(a))?;
+    let mut is_file = is_file;
+    let mut name = t.get(article.len()..)?.trim().to_string();
     for (said, dir) in PLACES {
         for pre in [
             "auf dem",
@@ -59,27 +101,87 @@ pub fn parse(text: &str) -> Option<(String, Option<&'static str>)> {
             }
         }
     }
+    for (tail, ext) in [
+        ("textdatei", ".txt"),
+        ("pdf-datei", ".pdf"),
+        ("pdf datei", ".pdf"),
+        ("datei", ""),
+    ] {
+        let low = name.to_lowercase();
+        if low.ends_with(&format!(" {tail}")) || low.ends_with(&format!("-{tail}")) {
+            name.truncate(name.len() - tail.len() - 1);
+            if Path::new(&name).extension().is_none() {
+                name.push_str(ext);
+            }
+            is_file = true;
+            break;
+        }
+    }
     let name = name
         .replace(" punkt ", ".")
+        .replace(" Punkt ", ".")
+        .replace(". ", ".")
         .trim_matches(['"', '„', '“', ' '])
         .to_string();
     let plain = !name.is_empty()
         && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
         && !name.contains(" und ")
-        && Path::new(&name).extension().is_some();
+        && (is_file || has_extension(&name));
     plain.then_some((name, place))
 }
 
-/// Files called `name` in `dir`, or in all the places.
+/// Whether the name ends in an extension ("x.txt", "x.text").
+pub fn has_extension(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| (1..=5).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+/// Letters and digits of the name, and its extension as files carry it.
+fn sounds(name: &str) -> (String, Option<String>) {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if has_extension(name) => (s, Some(e.to_lowercase())),
+        _ => (name, None),
+    };
+    let ext = ext.map(|e| match e.as_str() {
+        "text" => "txt".into(),
+        "jpeg" => "jpg".into(),
+        "word" => "docx".into(),
+        "excel" => "xlsx".into(),
+        _ => e,
+    });
+    let stem = stem.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
+    (stem, ext)
+}
+
+/// Files called `name` in `dir`, or in all the places. By the exact name;
+/// when there is none, by how it sounds (no spaces or hyphens, "text" for
+/// txt, any extension when none was said). The question names the full path.
 pub fn find(home: &Path, name: &str, dir: Option<&str>) -> Vec<PathBuf> {
     let dirs = dir.map_or_else(|| vec!["Desktop", "Downloads", "Documents"], |d| vec![d]);
-    dirs.iter()
+    let files: Vec<(String, PathBuf)> = dirs
+        .iter()
         .filter_map(|d| std::fs::read_dir(home.join(d)).ok())
         .flat_map(|entries| entries.flatten())
-        .filter(|e| e.file_name().to_string_lossy().to_lowercase() == name.to_lowercase())
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(_, p)| p.is_file())
+        .collect();
+    let pick = |same: &dyn Fn(&str) -> bool| -> Vec<PathBuf> {
+        files.iter().filter(|(n, _)| same(n)).map(|(_, p)| p.clone()).collect()
+    };
+    let exact = pick(&|n| n.to_lowercase() == name.to_lowercase());
+    if !exact.is_empty() {
+        return exact;
+    }
+    let (stem, ext) = sounds(name);
+    if stem.is_empty() {
+        return Vec::new();
+    }
+    pick(&|n| {
+        let (s, e) = sounds(n);
+        s == stem && (ext.is_none() || ext == e)
+    })
 }
 
 /// Into the recycle bin, never for good: Windows asks itself when a file
@@ -121,13 +223,36 @@ mod tests {
             p("lösch die datei einkauf punkt txt"),
             Some(("einkauf.txt".into(), None))
         );
+        // As speech recognition wrote it on 19.12.2026.
+        for (t, name, place) in [
+            (
+                "Lösche die Hallo Welt.Text auf dem Desktop.",
+                "Hallo Welt.Text",
+                Some("Desktop"),
+            ),
+            ("Die Datei HalloWelt.text löschen.", "HalloWelt.text", None),
+            (
+                "gehe zum Desktop und lösche die Datei halloWelt.text.",
+                "halloWelt.text",
+                Some("Desktop"),
+            ),
+            (
+                "Lösche die Hallo Welt-Textdatei auf dem Desktop.",
+                "Hallo Welt.txt",
+                Some("Desktop"),
+            ),
+            ("Lösch die Datei einkauf auf dem Desktop", "einkauf", Some("Desktop")),
+        ] {
+            assert_eq!(p(t), Some((name.into(), place)), "{t}");
+        }
         for t in [
             "Lösch die Datei",
             "Lösch die Dateien auf dem Desktop",
             "Lösch die Datei *.txt auf dem Desktop",
             "Lösch die Datei ..\\x.txt",
             "Lösch die Datei a.txt und b.txt",
-            "Lösch die Datei einkauf auf dem Desktop",
+            "Lösch die letzte Zeile",
+            "Lösche das Wort Hallo",
             "Lösch die Mail Test",
         ] {
             assert_eq!(p(t), None, "{t}");
@@ -135,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_by_exact_name_only() {
+    fn finds_by_name_or_by_its_sound() {
         let home = std::env::temp_dir().join(format!("windive-trash-{}", std::process::id()));
         for d in ["Desktop", "Downloads"] {
             std::fs::create_dir_all(home.join(d)).unwrap();
@@ -145,6 +270,12 @@ mod tests {
         assert_eq!(find(&home, "test.txt", Some("Desktop")).len(), 1);
         assert_eq!(find(&home, "test.txt", None).len(), 2);
         assert!(find(&home, "tes.txt", None).is_empty());
+        std::fs::write(home.join("Desktop").join("Hallo Welt.txt"), b"x").unwrap();
+        for said in ["Hallo Welt.Text", "HalloWelt.text", "Hallo-Welt.txt", "hallo welt"] {
+            assert_eq!(find(&home, said, None).len(), 1, "{said}");
+        }
+        assert!(find(&home, "Hallo Welt.pdf", None).is_empty());
+        assert!(find(&home, "Hallo", None).is_empty());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

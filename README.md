@@ -157,6 +157,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.9.18** | Invisible helper windows are never taken as the app to work in ("the screen is black"); files to delete are found the way they are spoken ("Hallo Welt.Text", "Hallo Welt-Textdatei") |
 | **0.9.17** | Confirmations are spoken ("Soll ich auf „Senden“ klicken?") and answered with "Ja" or "Nein", no wake word needed; buying and paying still want a click. Scrolling works over running videos and ads; "click X" ends once X is clicked; "close the editor" during a task waits for its end; more misheard commands are understood |
 | **0.9.16** | Web addresses are recognized however they are said ("… slash … in Chrome", "… öffnen: …") and open in your browser whatever app is in front; the task then goes on there |
 | **0.9.15** | The setup no longer fails when a part of Windive is still running: it ends everything from its own folder first and tries again |

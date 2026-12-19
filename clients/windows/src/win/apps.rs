@@ -60,7 +60,21 @@ pub fn foreground_app() -> Option<String> {
     // SAFETY: plain query.
     let h = unsafe { GetForegroundWindow() };
     let (pid, stem) = app_of(h)?;
-    (pid != std::process::id() && !is_shell(&stem)).then_some(stem)
+    (pid != std::process::id() && !is_shell(&stem) && workable(h)).then_some(stem)
+}
+
+/// Large enough to work in. A printer monitor's invisible 30x30 window took
+/// the front on the desktop, became the target, and every task saw nothing
+/// but a black square (19.12.2026).
+fn workable(h: HWND) -> bool {
+    let mut r = windows::Win32::Foundation::RECT::default();
+    // SAFETY: plain query with a valid out-pointer; a closed window fails.
+    let ok = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(h, &mut r) }.is_ok();
+    ok && workable_size(r.right - r.left, r.bottom - r.top)
+}
+
+fn workable_size(w: i32, h: i32) -> bool {
+    w >= 120 && h >= 80
 }
 
 /// The last window in front that is not this app's own, as the app noted it.
@@ -81,7 +95,7 @@ pub fn front_pid() -> Option<u32> {
     let app = |h: HWND| {
         let (pid, stem) = app_of(h)?;
         let folder = matches!(probe::class_name(h).as_str(), "CabinetWClass" | "ExploreWClass");
-        (pid != me && (folder || !is_shell(&stem))).then_some(pid)
+        (pid != me && (folder || !is_shell(&stem)) && workable(h)).then_some(pid)
     };
     if probe::pid_of(h) != me {
         return app(h);
@@ -490,6 +504,12 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_tiny_helper_window_is_no_target() {
+        assert!(!workable_size(30, 30));
+        assert!(workable_size(320, 240));
+    }
 
     #[test]
     fn folders_are_opened_by_name() {
