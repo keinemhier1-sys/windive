@@ -7,7 +7,9 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Media::Speech::{ISpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SpVoice};
+use windows::Win32::Media::Speech::{
+    ISpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SPRS_DONE, SPVOICESTATUS, SpVoice,
+};
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::core::PCWSTR;
 
@@ -32,6 +34,14 @@ fn talking_for(chars: usize) {
     }
 }
 
+/// The voice ended: only the room's tail is left.
+fn through() {
+    if let Ok(mut t) = TALKING_UNTIL.lock() {
+        let tail = Instant::now() + Duration::from_millis(250);
+        *t = t.map(|until| until.min(tail));
+    }
+}
+
 fn sender() -> Option<Sender<String>> {
     let mut v = VOICE.lock().ok()?;
     if v.is_none() {
@@ -43,7 +53,8 @@ fn sender() -> Option<Sender<String>> {
                 CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok()
             };
             let Some(voice) = voice else { return };
-            for text in rx {
+            let mut next = rx.recv().ok();
+            while let Some(text) = next.take() {
                 let w: Vec<u16> = text.encode_utf16().chain([0]).collect();
                 let flags = SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0 | SPF_IS_NOT_XML.0;
                 // SAFETY: a NUL-terminated string that outlives the call
@@ -51,6 +62,23 @@ fn sender() -> Option<Sender<String>> {
                 unsafe {
                     let _ = voice.Speak(PCWSTR(w.as_ptr()), flags as u32, None);
                 }
+                // The estimate of talking_for is too long for a fast voice:
+                // a quick "Nein" after a question was not heard (19.12.2026).
+                // The voice itself says when it is through.
+                next = loop {
+                    match rx.recv_timeout(Duration::from_millis(50)) {
+                        Ok(t) => break Some(t),
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    let mut st = SPVOICESTATUS::default();
+                    // SAFETY: valid out-pointer; no bookmark asked for.
+                    let asked = unsafe { voice.GetStatus(&mut st, std::ptr::null_mut()) }.is_ok();
+                    if asked && st.dwRunningState == SPRS_DONE.0 as u32 {
+                        through();
+                        break rx.recv().ok();
+                    }
+                };
             }
         });
         *v = Some(tx);

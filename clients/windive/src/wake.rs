@@ -213,6 +213,9 @@ pub struct Ear {
     follow_until: Option<Instant>,
     /// A question is open: what comes is a short answer.
     pub answer: bool,
+    /// The sound goes to a headset: Windive's voice does not reach the
+    /// microphone, so an answer may fall into its question.
+    pub headset: bool,
     pre: Vec<u8>,
     loud: u8,
     /// Peaks of the last polls (percent), for the background level.
@@ -261,6 +264,7 @@ impl Ear {
             capture: None,
             follow_until: None,
             answer: false,
+            headset: false,
             pre: Vec::new(),
             loud: 0,
             peaks: std::collections::VecDeque::new(),
@@ -360,7 +364,7 @@ impl Ear {
 impl Ear {
     /// Conversation mode: the audio so far when speech just began, else None.
     fn follow_start(&mut self, fresh: &[u8]) -> Option<Vec<u8>> {
-        if !self.following() || crate::speak::speaking() {
+        if !self.following() || (crate::speak::speaking() && !(self.answer && self.headset)) {
             self.pre.clear();
             self.loud = 0;
             return None;

@@ -1116,6 +1116,7 @@ fn poll_ear() {
         if asked != e.answer {
             e.answer = asked;
             if asked {
+                e.headset = crate::act::output_is_headset();
                 e.follow(FOLLOW);
             } else if !settings::conversation_on() {
                 e.end_follow();
@@ -1451,7 +1452,7 @@ fn submit() {
             steer(Steer::Stop);
             crate::speak::stop();
             append("✋ Stopp – Auftrag wird angehalten.");
-        } else if task::close_name(&text).is_some() {
+        } else if for_windive(&text) {
             close_afterwards(text, &|l| append(&l));
         } else {
             append(&format!("↪ Korrektur: {text}"));
@@ -1543,7 +1544,14 @@ fn trash_file(text: &str, mode: Mode, out: &dyn Fn(String)) -> bool {
 }
 
 fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(String)) {
-    let text = &task::chrome_not_chrom(text);
+    let text = &task::chrome_not_chrom(&task::tidy(text));
+    if task::is_stop(text) {
+        // "Stopp" went to the model as a task, and the next request then
+        // counted as its correction (19.12.2026).
+        crate::speak::stop();
+        out("Es läuft gerade nichts.".into());
+        return;
+    }
     if let Some(q) = crate::quick::parse(text)
         && quick(q, mode, target.clone(), out)
     {
@@ -1840,6 +1848,12 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
 
 /// Tasks that ended in an error or were aborted.
 static ABORTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A request Windive does itself, so no correction for the running task.
+fn for_windive(text: &str) -> bool {
+    task::close_name(text).is_some()
+        || crate::trash::parse(&task::tidy(text)).is_some_and(|(name, _)| crate::trash::has_extension(&name))
+}
 
 /// "Schließe den Editor" while a task works: Windive closes it itself once
 /// the task is through. As a correction the model tried X and Alt+F4 in
@@ -3361,7 +3375,7 @@ fn steer_voice(pcm: Vec<u8>, main: isize, heard_freely: bool) {
                 crate::speak::stop();
                 out("✋ Stopp – Auftrag wird angehalten.".into());
             }
-            Ok(text) if task::close_name(&text).is_some() => close_afterwards(text, &out),
+            Ok(text) if for_windive(&text) => close_afterwards(text, &out),
             Ok(text) => {
                 freefall_client_core::runner::steer(freefall_client_core::runner::Steer::Say(text.clone()));
                 out(format!("↪ Korrektur: {text}"));

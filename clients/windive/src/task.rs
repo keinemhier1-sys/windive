@@ -45,8 +45,15 @@ const FILLER: [&str; 8] = [
 
 /// Greetings and fillers before a spoken request: "Hallo, öffne bitte Chrome."
 /// "jarvis": the tail of the wake word often makes it into the recording.
-const LEAD: [&str; 13] = [
-    "hallo", "hey", "hi", "windive", "jarvis", "ok", "okay", "also", "bitte", "so", "äh", "ähm", "na",
+const LEAD: [&str; 22] = [
+    "hallo", "hey", "hi", "windive", "jarvis", "ok", "okay", "also", "bitte", "so", "äh", "ähm", "na", "ja", "gut",
+    "nun", "jetzt", "dann", "und", "höre", "hör", "nochmal",
+];
+/// How a request begins. "Okay, lösche die Textdatei" was no request for
+/// Windive itself because of the "Okay" (19.12.2026).
+const VERBS: [&str; 23] = [
+    "schreib", "geh", "such", "klick", "scroll", "tipp", "zeig", "mach", "lösch", "schließ", "schliess", "beende",
+    "lies", "spiel", "fass", "erinner", "merk", "speicher", "stopp", "wechsl", "stell", "leg", "google",
 ];
 
 /// The request without a spoken greeting in front and a full stop behind.
@@ -213,9 +220,7 @@ pub fn tidy(text: &str) -> String {
                 .iter()
                 .chain(LEAD.iter())
                 .any(|o| rest.starts_with(o.trim_end()))
-                || ["schreib", "geh", "such", "klick", "scroll", "tipp", "zeig", "mach"]
-                    .iter()
-                    .any(|v| rest.starts_with(v))
+                || VERBS.iter().any(|v| rest.starts_with(v))
         };
         let Some(word) = LEAD.iter().find(|w| {
             let Some(after) = lower.strip_prefix(*w) else {
@@ -1395,6 +1400,26 @@ mod tests {
             confirm_text("press return (the focused element is field \"Dateiname:\", where Return may send)"),
             "Enter drücken im Feld „Dateiname“. Das kann etwas abschicken oder speichern."
         );
+    }
+
+    #[test]
+    fn small_words_before_a_request_go() {
+        for said in [
+            "Okay, lösche die Hallo Welt-Textdatei auf dem Desktop.",
+            "Ja gut, dann lösche die Hallo Welt-Textdatei auf dem Desktop",
+            "Höre, lösche die Hallo Welt-Textdatei auf dem Desktop.",
+        ] {
+            assert_eq!(tidy(said), "lösche die Hallo Welt-Textdatei auf dem Desktop", "{said}");
+        }
+        // Words to be written or a correction stay whole.
+        for stays in [
+            "Hallo, ich teste mal",
+            "ja, die zweite Mail",
+            "Gut gemacht",
+            "So ein Tag",
+        ] {
+            assert_eq!(tidy(stays), stays);
+        }
     }
 
     #[test]
