@@ -157,6 +157,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.9.15** | The setup no longer fails when a part of Windive is still running: it ends everything from its own folder first and tries again |
 | **0.9.14** | Opens folders by name and puts a named file into the recycle bin after asking with its full path; every Delete question says what is selected. Excel columns arrive complete, with German formulas. The Stop button and the input line work while a task runs, and typed words correct it. "Open this address and then …" works. |
 | **0.9.13** | Live finds buttons by the names on the screen, also in full-screen Drive mode; it asks with the button's name before sending and sends only once; the question stays above every window; pausing and resuming a video works |
 | **0.9.12** | Schnell steps up to Gründlich's model when a task stalls; folders name the mail account they belong to; element numbers copied from an earlier turn are caught; a send the user confirmed is never repeated on a doubtful check |
