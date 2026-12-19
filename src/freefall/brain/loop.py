@@ -15,7 +15,7 @@ import sys
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
-from typing import Callable, TextIO, Protocol
+from typing import Callable, Iterable, TextIO, Protocol
 
 from ..console import pad, truncate
 from ..act.events import HeldState, OSEvent
@@ -115,6 +115,19 @@ RETARGET_POLL_S = 0.05
 # "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
 # Below this the verifier is sure the screen does not show the claimed result.
 CLEARLY_NOT_DONE = 0.1
+# A request that is one click and nothing more (names_only_a_click).
+_CLICK_WORDS = re.compile(r"^(?:bitte\s+)?(?:klicke?|drücke?|click|press)\s+(?:(?:auf|on)\s+)?(?:(?:den|die|das|the)\s+)?", re.IGNORECASE)
+
+
+def names_only_a_click(task: str, pressed: Iterable[str]) -> bool:
+    """The whole request is the name of a control that was pressed: "Klicke
+    auf Einwilligen und weiter", "Ablehnen", "Überspringen"."""
+
+    def plain(s: str) -> str:
+        return " ".join(re.sub(r"[^\w\s]", " ", s.casefold()).split())
+
+    want = plain(_CLICK_WORDS.sub("", task.strip()))
+    return bool(want) and any(want == plain(name) for name in pressed)
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
 
 
@@ -525,6 +538,7 @@ class Brain:
         # Any line that acts ran in this run (reset per run): without one,
         # a done after say is an answer, with nothing on screen to verify.
         self._run_acted = False
+        self._names_pressed: set[str] = set()  # names of the controls pressed in this run
         self._said_at_start = 0
         self._changes_at_mutation: int | None = None  # the ring's change count before that command
         self._seq_at_mutation: int | None = None  # the ring's newest frame seq before that command
@@ -1643,6 +1657,8 @@ class Brain:
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
                 self._run_acted = True
+                if cmd.verb == "el_press" and (el := command_element(cmd)) and element_name(el):
+                    self._names_pressed.add(element_name(el))
                 if (n := cmd.args.get("el")) is not None and (what := element_text(cmd)):
                     self.__dict__.setdefault("_ids_this_turn", {})[n] = what
                 if verdict.reason.endswith("(confirmed by user)"):
@@ -2589,6 +2605,7 @@ class Brain:
         if callable(reset := getattr(self.provider, "reset", None)):
             reset()  # every task starts on the quick model (providers/stepup.py)
         self._user_confirmed_ran = False  # a line the user said yes to ran (a send, a delete)
+        self._names_pressed = set()
         self._ids_last_turn: dict[int, str] = {}  # #N -> what it was, for lines that ran last turn
         self._ids_this_turn: dict[int, str] = {}
         self._offer = None
@@ -2812,6 +2829,19 @@ class Brain:
                     # an answer, so the verifier refused it twelve times in a
                     # row and the run took 35 s (Windive, 18.12.2026).
                     self._log("done_check", ok=True, reason="answer only: nothing acted, nothing to verify")
+                    result.status, result.summary = "done", summary
+                    break
+                if (
+                    p is not None
+                    and p < self.cfg.done_threshold
+                    and not self.cfg.dry_run
+                    and names_only_a_click(self.task, self._names_pressed)
+                ):
+                    # The button goes away with its banner, so the verifier
+                    # saw nothing of it and the run clicked around for another
+                    # 15 s (Windive, 19.12.2026). The press was all there was
+                    # to do, and the check above saw the screen change.
+                    self._log("done_check", ok=True, reason=f"the named control was pressed; step_done p={p:.2f} not retried")
                     result.status, result.summary = "done", summary
                     break
                 if p is not None and p < self.cfg.done_threshold and self._user_confirmed_ran and not self.cfg.dry_run:

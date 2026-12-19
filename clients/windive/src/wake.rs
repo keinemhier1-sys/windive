@@ -35,6 +35,8 @@ const FOLLOW_PEAK: u32 = 8;
 /// Audio kept from before the speech began, so the first word is whole.
 const PRE_ROLL_BYTES: usize = audio::RATE as usize * 2 * 2 / 5; // 0.4 s
 /// Nothing said after the wake word: give up.
+/// The same after a question: "Ja" needs no thinking pause.
+const ANSWER_PAUSE: Duration = Duration::from_millis(800);
 const NO_SPEECH: Duration = Duration::from_secs(5);
 /// The longest request after the wake word. 15 s cut a detailed request
 /// in the middle (18.12.2026); push to talk allows 120 s.
@@ -49,8 +51,8 @@ const OVER_FLOOR: u32 = 2;
 
 /// Whether a capture after the wake word is over: a pause after speech,
 /// nothing said at all, or the longest request reached.
-fn capture_done(spoke: bool, running: Duration, quiet: Duration) -> bool {
-    (if spoke { quiet >= PAUSE } else { running >= NO_SPEECH }) || running >= LONGEST
+fn capture_done(spoke: bool, running: Duration, quiet: Duration, pause: Duration) -> bool {
+    (if spoke { quiet >= pause } else { running >= NO_SPEECH }) || running >= LONGEST
 }
 
 /// The background level in percent from recent poll peaks (see FLOOR_POLLS).
@@ -209,6 +211,8 @@ pub struct Ear {
     capture: Option<Capture>,
     /// Conversation mode: until then speech starts a request by itself.
     follow_until: Option<Instant>,
+    /// A question is open: what comes is a short answer.
+    pub answer: bool,
     pre: Vec<u8>,
     loud: u8,
     /// Peaks of the last polls (percent), for the background level.
@@ -256,6 +260,7 @@ impl Ear {
             tx: Some(tx),
             capture: None,
             follow_until: None,
+            answer: false,
             pre: Vec::new(),
             loud: 0,
             peaks: std::collections::VecDeque::new(),
@@ -317,6 +322,7 @@ impl Ear {
             self.peaks.push_back(audio::peak_percent(&fresh));
         }
         let level = self.speech_level();
+        let pause = if self.answer { ANSWER_PAUSE } else { PAUSE };
         let Some(c) = self.capture.as_mut() else {
             let started = self.follow_start(&fresh);
             if let Some(tx) = &self.tx
@@ -342,7 +348,7 @@ impl Ear {
             c.quiet_since = now;
         }
         c.pcm.extend_from_slice(&fresh);
-        let done = capture_done(c.spoke.is_some(), now - c.since, now - c.quiet_since);
+        let done = capture_done(c.spoke.is_some(), now - c.since, now - c.quiet_since, pause);
         if !done {
             return None;
         }
@@ -419,8 +425,18 @@ mod python_tag_tests {
 
 #[cfg(test)]
 mod capture_tests {
-    use super::capture_done;
+    use super::{ANSWER_PAUSE, PAUSE};
     use std::time::Duration;
+
+    fn capture_done(spoke: bool, running: Duration, quiet: Duration) -> bool {
+        super::capture_done(spoke, running, quiet, PAUSE)
+    }
+
+    #[test]
+    fn an_answer_is_taken_without_a_thinking_pause() {
+        assert!(super::capture_done(true, S(1_400), S(800), ANSWER_PAUSE));
+        assert!(!capture_done(true, S(1_400), S(800)));
+    }
 
     const S: fn(u64) -> Duration = Duration::from_millis;
 

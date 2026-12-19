@@ -1110,8 +1110,19 @@ fn poll_ear() {
         let Some(e) = e.as_mut() else {
             return (None, false, false);
         };
+        // A question is answered without the wake word, also when the
+        // conversation mode is off.
+        let asked = question().is_some();
+        if asked != e.answer {
+            e.answer = asked;
+            if asked {
+                e.follow(FOLLOW);
+            } else if !settings::conversation_on() {
+                e.end_follow();
+            }
+        }
         let was = e.following();
-        if busy && was {
+        if (busy && was) || asked {
             e.follow(FOLLOW); // a running task keeps the conversation open
         }
         (e.poll(), was, e.following())
@@ -1430,10 +1441,18 @@ fn submit() {
     }
     if state().busy {
         // Typed while a task runs: a correction, as when it is spoken.
+        if let Some(q) = question()
+            && answer_question(q, &text, &|l| append(&l))
+            && !task::is_stop(&text)
+        {
+            return;
+        }
         if task::is_stop(&text) {
             steer(Steer::Stop);
             crate::speak::stop();
             append("✋ Stopp – Auftrag wird angehalten.");
+        } else if task::close_name(&text).is_some() {
+            close_afterwards(text, &|l| append(&l));
         } else {
             append(&format!("↪ Korrektur: {text}"));
             steer(Steer::Say(text));
@@ -1737,7 +1756,7 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
     // Strg+W closes the whole document in Word: only a browser has tabs to
     // close. The brain does not know these two at all.
     let word = task::instant_english(&rest);
-    let own = matches!(word, Some("close tab" | "reset zoom"));
+    let own = matches!(word, Some("close tab" | "reset zoom" | "to the top" | "to the end"));
     if (mode == Mode::Background || (own && mode == Mode::Drive))
         && (!own || target.as_deref().is_some_and(task::is_browser))
         && let Some(keys) = word.and_then(crate::shortcut::combo)
@@ -1804,6 +1823,7 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
             out("Fertig.".into())
         }
         Err(e) => {
+            ABORTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             companion::set_mood(Mood::Sad);
             out(format!("Abbruch: {e}"))
         }
@@ -1811,6 +1831,33 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
     if drive {
         post(WM_SHOW_POPUP);
     }
+}
+
+/// Tasks that ended in an error or were aborted.
+static ABORTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// "Schließe den Editor" while a task works: Windive closes it itself once
+/// the task is through. As a correction the model tried X and Alt+F4 in
+/// turn and ended in "command failed or denied" (19.12.2026).
+fn close_afterwards(text: String, out: &dyn Fn(String)) {
+    out(format!("⏳ Sobald der Auftrag fertig ist: {text}"));
+    let ended = || {
+        (
+            freefall_client_core::runner::stops(),
+            ABORTED.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    };
+    let before = ended();
+    let main = state().main;
+    std::thread::spawn(move || {
+        while state().busy {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        // "Stopp", Esc twice or a failed task ends this too.
+        if ended() == before {
+            post_box(main, WM_RUN_TEXT, text);
+        }
+    });
 }
 
 /// The commands of more.rs. False when it could not (no app of that
@@ -2569,12 +2616,19 @@ fn confirm(r: &freefall_client_core::protocol::ConfirmRequest) -> bool {
     {
         what = format!("{what}\n{}", task::delete_text(&names));
     }
+    let question = task::spoken_question(&what);
+    let money = task::costs_money(&what);
+    let hint = if money {
+        "\n(Kostet vielleicht Geld: bitte hier anklicken, ein gesprochenes „Ja“ reicht nicht.)"
+    } else {
+        "\n(Du kannst auch „Ja“ oder „Nein“ sagen.)"
+    };
     let text = wide(&format!(
         "Windive möchte jetzt:
 
 {what}
 
-Erlauben?"
+{question}{hint}"
     ));
     let popup = state().popup;
     post_box(
@@ -2595,6 +2649,17 @@ Erlauben?"
     CONFIRM_BOX.store(0, std::sync::atomic::Ordering::Relaxed);
     let open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let keeper = keep_confirm_on_top(open.clone());
+    // In Live the agent has the microphone and the voice: window only.
+    if !live_running() {
+        *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question { asked, money });
+        if settings::speak_on() {
+            crate::speak::say(&if money {
+                format!("{question} Das kostet vielleicht Geld. Bitte klick im Fenster.")
+            } else {
+                question.clone()
+            });
+        }
+    }
     let answer = unsafe {
         let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONQUESTION);
         let hook = SetWindowsHookExW(
@@ -2615,6 +2680,9 @@ Erlauben?"
         a
     };
     open.store(false, std::sync::atomic::Ordering::Relaxed);
+    if QUESTION.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
+        crate::speak::stop();
+    }
     let _ = keeper.join();
     companion::set_mood(if before == Mood::Asking { Mood::Thinking } else { before });
     // A yes after minutes acts on a screen the model saw minutes ago, and
@@ -2629,6 +2697,49 @@ Erlauben?"
         return false;
     }
     answer == IDYES
+}
+
+/// The open confirmation, for an answer by voice.
+#[derive(Clone, Copy, PartialEq)]
+struct Question {
+    asked: Instant,
+    money: bool,
+}
+
+static QUESTION: std::sync::Mutex<Option<Question>> = std::sync::Mutex::new(None);
+
+fn question() -> Option<Question> {
+    *QUESTION.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Words said or typed while `q` is open. True when they were its answer.
+fn answer_question(q: Question, text: &str, out: &dyn Fn(String)) -> bool {
+    let Some(yes) = task::spoken_answer(text) else {
+        return false;
+    };
+    if yes && q.money {
+        out("Das kostet vielleicht Geld: bitte „Ja“ im Fenster anklicken.".into());
+        if settings::speak_on() {
+            crate::speak::say("Bitte klick dafür im Fenster auf Ja.");
+        }
+        return true;
+    }
+    // Held while the button is pressed: the answer never reaches the next
+    // question's box.
+    let open = QUESTION.lock().unwrap_or_else(|e| e.into_inner());
+    let raw = CONFIRM_BOX.load(std::sync::atomic::Ordering::Relaxed);
+    if *open != Some(q) || raw == 0 {
+        out("Die Rückfrage war schon beantwortet.".into());
+        return true;
+    }
+    let id = if yes { IDYES } else { IDNO };
+    // SAFETY: a plain post to the box of this process; a closed one refuses.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd(raw)), WM_COMMAND, WPARAM(id.0 as usize), LPARAM(0));
+    }
+    drop(open);
+    out(if yes { "✓ Ja" } else { "✗ Nein" }.into());
+    true
 }
 
 /// The open confirmation box (raw HWND), 0 for none.
@@ -3197,10 +3308,35 @@ fn busy_in_drive() -> bool {
 /// correction, or as a stop for "Stopp".
 fn steer_voice(pcm: Vec<u8>, main: isize, heard_freely: bool) {
     refresh_label();
-    append("verstehe die Korrektur …");
+    // Only words begun after the question are its answer.
+    let began = Duration::from_secs_f32(audio::seconds(pcm.len()) as f32);
+    let asked = question().filter(|q| q.asked.elapsed() > began);
+    append(if asked.is_some() {
+        "verstehe die Antwort …"
+    } else {
+        "verstehe die Korrektur …"
+    });
     std::thread::spawn(move || {
         let out = |s: String| post_box(main, WM_LINE, s);
         let heard = hear(&pcm).map(without_wake_words);
+        let heard = match (heard, asked) {
+            (Ok(text), Some(q)) if answer_question(q, &text, &out) => {
+                // "Nein, die andere Mail": the rest is a correction.
+                if !task::is_stop(&text) && text.split_whitespace().count() <= 2
+                    || task::spoken_answer(&text) == Some(true)
+                {
+                    return;
+                }
+                Ok(text)
+            }
+            (Ok(text), Some(q)) if question() == Some(q) => {
+                if task::plausible_speech(&text) {
+                    out(format!("Gehört: „{text}“. Bitte nur „Ja“ oder „Nein“ sagen."));
+                }
+                return;
+            }
+            (heard, _) => heard,
+        };
         match heard {
             Ok(text) if !task::plausible_speech(&text) => {
                 if !heard_freely {
@@ -3220,6 +3356,7 @@ fn steer_voice(pcm: Vec<u8>, main: isize, heard_freely: bool) {
                 crate::speak::stop();
                 out("✋ Stopp – Auftrag wird angehalten.".into());
             }
+            Ok(text) if task::close_name(&text).is_some() => close_afterwards(text, &out),
             Ok(text) => {
                 freefall_client_core::runner::steer(freefall_client_core::runner::Steer::Say(text.clone()));
                 out(format!("↪ Korrektur: {text}"));

@@ -106,6 +106,11 @@ def stale(cmd, frame, latest, now):
         latest.meta.get("display"),
     ):
         return True
+    if cmd.verb == "scroll":
+        # What lies under the pointer does not matter for a wheel turn. On a
+        # page with a running video or ad it changed all the time, and
+        # "scrolle bis zum Ende" was refused four times in a row (19.12.2026).
+        return False
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]

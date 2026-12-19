@@ -284,6 +284,18 @@ def test_done_with_low_step_done_keeps_going_in_live_mode():
     assert result.status == "unverified" and "no turns left" in result.error
 
 
+def test_a_request_that_only_names_a_button():
+    from freefall.brain.loop import names_only_a_click
+
+    pressed = {"Einwilligen und weiter"}
+    assert names_only_a_click("Klicke auf Einwilligen und weiter", pressed)
+    assert names_only_a_click("Einwilligen und weiter.", pressed)
+    for more in ("Klicke auf Einwilligen und scroll runter", "Klicke auf Ablehnen", "", "Klicke auf"):
+        assert not names_only_a_click(more, pressed), more
+    added = "Klicke auf Einwilligen und weiter\nThen the user added, while you worked: Scrolle runter."
+    assert not names_only_a_click(added, pressed)
+
+
 def test_done_after_an_action_the_user_confirmed_is_not_retried():
     # The reply window closes on Send, so the verifier doubts the done; a
     # retry re-opened the reply and typed it again (18.12.2026).

@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9.17** | Rückfragen werden gesprochen („Soll ich auf ‚Senden‘ klicken?“) und mit „Ja“ oder „Nein“ beantwortet, ohne Startwort; Kaufen und Bezahlen braucht weiter einen Klick. Scrollen klappt auch über laufenden Videos und Werbung; „Klicke auf X“ ist nach dem Klick fertig; „Schließe den Editor“ mitten im Auftrag wartet auf dessen Ende; mehr Hörfehler werden verstanden |
 | **0.9.16** | Webadressen werden in jeder Sprechweise erkannt („… slash … in Chrome“, „… öffnen: …“) und gehen im Browser auf, egal welches Programm vorn ist; dort geht der Auftrag dann weiter |
 | **0.9.15** | Das Setup bricht nicht mehr ab, wenn noch ein Teil von Windive läuft: Es beendet vorher alles aus dem eigenen Ordner und versucht es noch einmal |
 | **0.9.14** | Öffnet Ordner beim Namen und legt eine genannte Datei nach Rückfrage mit vollem Pfad in den Papierkorb; jede Entf-Frage sagt, was markiert ist. Excel-Spalten kommen vollständig an, mit deutschen Formeln. Stopp-Knopf und Eingabefeld gehen auch während eines Auftrags, Getipptes korrigiert ihn. „Öffne diese Adresse und …“ klappt. |

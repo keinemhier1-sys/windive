@@ -122,6 +122,13 @@ pub fn instant_english(text: &str) -> Option<&'static str> {
         .trim_end_matches(" bitte")
         .to_lowercase();
     let t = t.trim();
+    // "Schließe den Tab in Chrome", "Ich scrolle weiter", and what speech
+    // recognition made of it on 19.12.2026: "Fließe", "Gließe", "Krolle",
+    // "den Top".
+    let t = t.strip_suffix(" in chrome").unwrap_or(t);
+    let t = t.strip_prefix("ich ").unwrap_or(t);
+    let heard = misheard(t);
+    let t = heard.as_str();
     Some(match t {
         "scroll runter"
         | "scrolle runter"
@@ -129,10 +136,33 @@ pub fn instant_english(text: &str) -> Option<&'static str> {
         | "nach unten scrollen"
         | "scroll nach unten"
         | "scrolle nach unten"
+        | "scrolle weiter"
+        | "scroll weiter"
+        | "weiter scrollen"
+        | "weiterscrollen"
+        | "scrolle weiter runter"
+        | "scroll weiter runter"
         | "runter"
         | "nach unten" => "scroll down",
         "scroll hoch" | "scrolle hoch" | "hochscrollen" | "nach oben scrollen" | "scroll nach oben"
         | "scrolle nach oben" | "hoch" | "nach oben" | "rauf" => "scroll up",
+        "scrolle bis zum ende"
+        | "scroll bis zum ende"
+        | "scrolle ganz runter"
+        | "scroll ganz runter"
+        | "scrolle ganz nach unten"
+        | "scroll ganz nach unten"
+        | "ganz nach unten"
+        | "bis zum ende" => "to the end",
+        "scrolle ganz hoch"
+        | "scroll ganz hoch"
+        | "scrolle ganz nach oben"
+        | "scroll ganz nach oben"
+        | "ganz nach oben"
+        | "scrolle zum anfang"
+        | "zum anfang"
+        | "zum seitenanfang" => "to the top",
+        "scrolle wieder hoch" | "scroll wieder hoch" | "oben scrollen" | "scrolle wieder nach oben" => "scroll up",
         "seite runter" | "eine seite runter" | "bild runter" | "eine seite weiter" => "page down",
         "seite hoch" | "eine seite hoch" | "bild hoch" | "eine seite zurück" => "page up",
         "nächster tab" | "nächsten tab" | "nächster reiter" | "tab weiter" => "next tab",
@@ -147,6 +177,9 @@ pub fn instant_english(text: &str) -> Option<&'static str> {
         | "schließ den tab"
         | "schließe den tab"
         | "schließ diesen tab"
+        | "schließe diesen tab"
+        | "schließe den top"
+        | "schließ den top"
         | "tab zu"
         | "mach den tab zu" => "close tab",
         "zoom normal" | "normale größe" | "normal" | "zoom zurücksetzen" | "zoom 100 prozent" => "reset zoom",
@@ -199,9 +232,27 @@ pub fn tidy(text: &str) -> String {
     t
 }
 
+/// First words speech recognition got wrong: no request starts with these.
+pub fn misheard(text: &str) -> String {
+    const HEARD: [(&str, &str); 5] = [
+        ("fließe ", "schließe "),
+        ("gließe ", "schließe "),
+        ("fliesse ", "schließe "),
+        ("krolle ", "scrolle "),
+        ("rolle ", "scrolle "),
+    ];
+    let lower = text.to_lowercase();
+    for (wrong, right) in HEARD {
+        if lower.starts_with(wrong) {
+            return format!("{right}{}", text.get(wrong.len()..).unwrap_or_default());
+        }
+    }
+    text.to_string()
+}
+
 /// "Schließe Outlook", "beende Opera", "mach Outlook zu": the app's name.
 pub fn close_name(text: &str) -> Option<String> {
-    let t = tidy(text);
+    let t = misheard(&tidy(text));
     let lower = t.to_lowercase();
     let mut name = None;
     for w in ["schließe ", "schliesse ", "schließ ", "beende ", "close ", "quit "] {
@@ -222,7 +273,7 @@ pub fn close_name(text: &str) -> Option<String> {
         .trim();
     // "Schließe das Fenster", "schließe den Tab": not an app's name.
     let generic = [
-        "fenster", "tab", "reiter", "dialog", "menü", "popup", "programm", "alles", "es",
+        "fenster", "tab", "top", "reiter", "dialog", "menü", "popup", "programm", "alles", "es",
     ];
     (!name.is_empty() && !name.contains(' ') && !generic.contains(&name.to_lowercase().as_str()))
         .then(|| name.to_string())
@@ -352,6 +403,8 @@ fn lower_url(text: &str) -> Option<String> {
         "youtube" => "youtube.com",
         "google" => "google.de",
         "twitter" => "x.com",
+        // Spoken without its dot (19.12.2026).
+        "spiegel" | "spiegelde" | "spiegel de" => "spiegel.de",
         other => other,
     };
     if rest.contains(char::is_whitespace) || rest.is_empty() {
@@ -1210,6 +1263,98 @@ pub fn friendly(line: &str) -> String {
 /// A confirmation summary from the brain ("type \"hallo\" (the focused
 /// element is unknown)") in plain German, keeping what will be typed or
 /// pressed exactly as the brain wrote it.
+/// The question as it is spoken: "Soll ich auf „Senden“ klicken?". Text that
+/// would be typed is not read out (it may be private); it is in the window.
+pub fn spoken_question(what: &str) -> String {
+    let line = what.lines().next().unwrap_or("").trim();
+    let name = line
+        .split_once('"')
+        .and_then(|(_, r)| r.split_once('"'))
+        .map(|(n, _)| n.trim_matches([':', ' ']))
+        .filter(|n| !n.is_empty() && n.chars().count() <= 60);
+    let keys = line.strip_prefix("drücken: ").unwrap_or("").to_lowercase();
+    let keys = keys.split([' ', '(']).next().unwrap_or("");
+    if let Some(path) = line.strip_prefix("In den Papierkorb legen: ") {
+        let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+        format!("Soll ich die Datei {file} in den Papierkorb legen?")
+    } else if line.starts_with("tippen: ") {
+        "Soll ich den Text eintippen?".into()
+    } else if keys == "ctrl+w" {
+        "Soll ich den Tab schließen?".into()
+    } else if keys == "alt+f4" {
+        "Soll ich das Fenster schließen?".into()
+    } else if ["del", "delete", "entf"].contains(&keys.rsplit('+').next().unwrap_or("")) {
+        "Soll ich das Markierte löschen?".into()
+    } else if let Some(field) = line
+        .strip_prefix("Enter drücken im Feld „")
+        .and_then(|r| r.split_once('“'))
+        .map(|(f, _)| f)
+    {
+        format!("Soll ich im Feld {field} Enter drücken?")
+    } else if let Some(n) = name.filter(|_| line.starts_with("drücken: ") || line.starts_with("klicken: ")) {
+        format!("Soll ich auf „{n}“ klicken?")
+    } else {
+        "Soll ich das machen?".into()
+    }
+}
+
+/// Buying, ordering and paying want a click on "Ja": a "ja" from the
+/// television must not spend money.
+pub fn costs_money(what: &str) -> bool {
+    let t = what.to_lowercase();
+    let t = ["einkaufswagen", "einkaufstasche", "einkaufsliste", "verkauf"]
+        .iter()
+        .fold(t, |t, w| t.replace(w, ""));
+    [
+        "kauf",
+        "bestell",
+        "bezahl",
+        "zahlen",
+        "zahlung",
+        "überweis",
+        "abonn",
+        "buchen",
+        "buchung",
+        "buy",
+        "order",
+        "purchase",
+        "pay",
+        "checkout",
+        "subscri",
+        "kasse",
+        "transfer",
+        "spende",
+        "donate",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+}
+
+/// The answer to an open question: the whole utterance is a yes or a no.
+/// "Nein, die andere Mail" is a no too; a yes with more words is none
+/// ("ja, aber erst morgen").
+pub fn spoken_answer(text: &str) -> Option<bool> {
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !matches!(*w, "bitte" | "gerne" | "gern" | "okay" | "ok"))
+        .map(str::to_string)
+        .collect();
+    if is_stop(text)
+        || words
+            .first()
+            .is_some_and(|w| matches!(w.as_str(), "nein" | "nee" | "nö" | "ne" | "no"))
+    {
+        return Some(false);
+    }
+    match words.join(" ").as_str() {
+        "nicht" | "lieber nicht" | "mach das nicht" | "bloß nicht" => Some(false),
+        "ja" | "ja ja" | "jo" | "jap" | "yes" | "ja mach" | "ja mach das" | "ja mach es" | "mach das" | "mach es"
+        | "ja sollst du" | "ja erlauben" | "erlauben" | "ja darfst du" => Some(true),
+        _ => None,
+    }
+}
+
 pub fn confirm_text(summary: &str) -> String {
     let mut s = named_click(summary)
         .or_else(|| return_in_field(summary))
@@ -1250,6 +1395,60 @@ mod tests {
             confirm_text("press return (the focused element is field \"Dateiname:\", where Return may send)"),
             "Enter drücken im Feld „Dateiname“. Das kann etwas abschicken oder speichern."
         );
+    }
+
+    #[test]
+    fn questions_are_spoken_and_answered() {
+        let q = |s: &str| spoken_question(&confirm_text(s));
+        assert_eq!(
+            q("press #30 (button \"Submit order\")"),
+            "Soll ich auf „Submit order“ klicken?"
+        );
+        assert_eq!(
+            q("click 1 2 (button \"Senden\")\nText im Feld: \"geheim\""),
+            "Soll ich auf „Senden“ klicken?"
+        );
+        assert_eq!(q("press ctrl+w"), "Soll ich den Tab schließen?");
+        assert_eq!(
+            q("type \"Hallo Welt\" (the focused element is unknown)"),
+            "Soll ich den Text eintippen?"
+        );
+        assert_eq!(q("press delete\nMarkiert ist: „x“"), "Soll ich das Markierte löschen?");
+        assert_eq!(
+            q("press return (the focused element is field \"Suchen\", where Return may send)"),
+            "Soll ich im Feld Suchen Enter drücken?"
+        );
+        assert_eq!(
+            q("In den Papierkorb legen: C:\\Users\\x\\Desktop\\a b.txt"),
+            "Soll ich die Datei a b.txt in den Papierkorb legen?"
+        );
+        for yes in ["Ja.", "Ja, bitte!", "Ja, mach das.", "Okay, ja"] {
+            assert_eq!(spoken_answer(yes), Some(true), "{yes}");
+        }
+        for no in ["Nein.", "Nein, die andere Mail", "Stopp!", "Lieber nicht"] {
+            assert_eq!(spoken_answer(no), Some(false), "{no}");
+        }
+        for neither in [
+            "Ja, aber erst morgen",
+            "Ja oder nein",
+            "Okay",
+            "",
+            "Das ist ja schön",
+            "Jaguar",
+        ] {
+            assert_eq!(spoken_answer(neither), None, "{neither}");
+        }
+        for money in [
+            "button \"Jetzt kaufen\"",
+            "Submit order",
+            "Zahlungspflichtig bestellen",
+            "PayPal",
+        ] {
+            assert!(costs_money(money), "{money}");
+        }
+        for free in ["button \"Senden\"", "In den Einkaufswagen", "ctrl+w", "Neuer Ordner"] {
+            assert!(!costs_money(free), "{free}");
+        }
     }
 
     #[test]
@@ -1685,6 +1884,13 @@ mod tests {
         assert_eq!(super::close_name("Schließe Outlook."), Some("Outlook".into()));
         assert_eq!(super::close_name("mach Opera zu"), Some("Opera".into()));
         assert_eq!(super::close_name("schließe den Tab"), None);
+        assert_eq!(super::close_name("Fließe Chrome."), Some("Chrome".into()));
+        assert_eq!(super::close_name("Schließe den Top."), None);
+        assert_eq!(instant_english("Schließe den Tab in Chrome."), Some("close tab"));
+        assert_eq!(instant_english("Schließe den Top."), Some("close tab"));
+        assert_eq!(instant_english("Krolle runter."), Some("scroll down"));
+        assert_eq!(instant_english("Ich scrolle weiter."), Some("scroll down"));
+        assert_eq!(instant_english("Scrolle bis zum Ende."), Some("to the end"));
         assert_eq!(super::close_name("Schließe das Fenster"), None);
     }
 

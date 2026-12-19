@@ -6,8 +6,8 @@
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
-    VIRTUAL_KEY, VK_0, VK_CONTROL, VK_F, VK_LEFT, VK_MENU, VK_N, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_T,
-    VK_TAB, VK_W, VK_Z,
+    VIRTUAL_KEY, VK_0, VK_CONTROL, VK_END, VK_F, VK_HOME, VK_LEFT, VK_MENU, VK_N, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT,
+    VK_SHIFT, VK_T, VK_TAB, VK_W, VK_Z,
 };
 
 /// The keys for an English instant phrase that needs a modifier, held in
@@ -26,6 +26,8 @@ pub fn combo(instant: &str) -> Option<&'static [VIRTUAL_KEY]> {
         "new page" => &[VK_CONTROL, VK_N],
         "undo" => &[VK_CONTROL, VK_Z],
         "find" => &[VK_CONTROL, VK_F],
+        "to the top" => &[VK_CONTROL, VK_HOME],
+        "to the end" => &[VK_CONTROL, VK_END],
         _ => return None,
     })
 }
@@ -35,7 +37,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     if up {
         flags |= KEYEVENTF_KEYUP;
     }
-    if vk == VK_LEFT || vk == VK_RIGHT {
+    if [VK_LEFT, VK_RIGHT, VK_HOME, VK_END].contains(&vk) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     INPUT {

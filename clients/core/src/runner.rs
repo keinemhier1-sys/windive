@@ -40,8 +40,19 @@ pub enum Steer {
 
 static STEER: Mutex<Vec<Steer>> = Mutex::new(Vec::new());
 
+static STOPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// How often the user said stop so far: what waits for the end of a task
+/// compares it, because a stop ends that too.
+pub fn stops() -> u32 {
+    STOPS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Hand words to the running task; it picks them up within about 100 ms.
 pub fn steer(s: Steer) {
+    if s == Steer::Stop {
+        STOPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     STEER.lock().unwrap_or_else(|e| e.into_inner()).push(s);
 }
 
