@@ -20,7 +20,17 @@ const OPEN_WORDS: [&str; 13] = [
     "öffne ", "öffna ", "öffnen ", "öffnet ", "offne ", "öfne ", "åbne ", "åben ", "starte ", "starten ", "open ",
     "start ", "mach ",
 ];
-const AND_WORDS: [&str; 4] = [" und dann ", " und ", " and then ", " and "];
+/// ", ": "Öffne Downloads, markiere die oberste Datei und …" (19.12.2026).
+const AND_WORDS: [&str; 8] = [
+    ", und dann ",
+    ", und ",
+    ", dann ",
+    ", ",
+    " und dann ",
+    " und ",
+    " and then ",
+    " and ",
+];
 /// Words after the app name that belong to "mach X auf" / "öffne bitte X".
 const FILLER: [&str; 8] = [
     "bitte ",
@@ -73,6 +83,34 @@ pub fn hashtags(text: &str) -> String {
     out.join(" ")
 }
 
+/// "Öffne den Editor und schreib …" is meant for an empty page. Notepad and
+/// Word come up with the documents of last time: the shopping list went
+/// into an open log file (19.12.2026). `rest` is the request after the
+/// opening, `title` the window's title.
+pub fn wants_new_page(app: &str, rest: &str, title: &str) -> bool {
+    let rest = rest.to_lowercase();
+    let writes = ["schreib", "notier", "tipp", "verfass"]
+        .iter()
+        .any(|w| rest.starts_with(w));
+    let there = [
+        "darunter",
+        "dahinter",
+        "weiter",
+        "dazu",
+        "ans ende",
+        "am ende",
+        "an den anfang",
+        "hier",
+        "dort",
+        "in die datei",
+    ]
+    .iter()
+    .any(|w| rest.split(':').next().is_some_and(|head| head.contains(w)));
+    let title = title.to_lowercase();
+    let empty = title.starts_with("unbenannt") || title.starts_with("untitled");
+    ["notepad", "winword"].contains(&app.to_lowercase().as_str()) && writes && !there && !empty
+}
+
 /// A whole German short command in the English words of the brain's instant
 /// grammar, which runs it without a model. Only an exact phrase: "geh
 /// zurück zu Amazon" is a task for the model and stays as it is.
@@ -105,6 +143,13 @@ pub fn instant_english(text: &str) -> Option<&'static str> {
         "vorwärts" | "geh vorwärts" | "gehe vorwärts" => "go forward",
         "neu laden" | "seite neu laden" | "aktualisieren" | "seite aktualisieren" => "reload",
         "neuer tab" | "neuen tab" | "neuen tab öffnen" | "öffne einen neuen tab" | "neues tab" => "new tab",
+        "tab schließen"
+        | "schließ den tab"
+        | "schließe den tab"
+        | "schließ diesen tab"
+        | "tab zu"
+        | "mach den tab zu" => "close tab",
+        "zoom normal" | "normale größe" | "normal" | "zoom zurücksetzen" | "zoom 100 prozent" => "reset zoom",
         "rückgängig" | "mach das rückgängig" | "mach es rückgängig" | "rückgängig machen" => "undo",
         "auf der seite suchen" | "suchleiste" | "suchen auf der seite" => "find",
         "nochmal" | "noch mal" | "nochmals" | "noch einmal" => "again",
@@ -262,6 +307,18 @@ const URL_VERBS: [&str; 14] = [
 /// Windive opens it in the browser itself: the brain would press Ctrl+L,
 /// and background input on Windows cannot send shortcuts.
 pub fn url(text: &str) -> Option<String> {
+    let low = lower_url(text)?;
+    // Paths know capitals ("youtube.com/watch?v=dQw4…"): taken as typed.
+    let said = low.split_once("://").map_or(low.as_str(), |(_, r)| r);
+    let at = text.to_lowercase().find(said);
+    let typed = at.and_then(|i| text.get(i..i + said.len()));
+    Some(match typed {
+        Some(t) if t.to_lowercase() == said => format!("{}{t}", &low[..low.len() - said.len()]),
+        _ => low,
+    })
+}
+
+fn lower_url(text: &str) -> Option<String> {
     // Spoken addresses come back as "wetter. com" or "wetter punkt com".
     let t = text.trim().trim_end_matches(['.', '!']).to_lowercase();
     let t = t
@@ -374,6 +431,21 @@ pub fn go_and_search(text: &str) -> Option<(String, String)> {
         }
     }
     None
+}
+
+/// "Öffne de.wikipedia.org/wiki/Bremen und scroll bis Geschichte": the
+/// address and what to do there. It looked for a program of that name
+/// (19.12.2026).
+pub fn address_and_rest(text: &str) -> Option<(String, String)> {
+    let lower = text.to_lowercase();
+    [", und dann ", ", dann ", ", ", " und dann ", " und "]
+        .iter()
+        .filter_map(|sep| lower.find(sep).map(|i| (i, sep.len())))
+        .min_by_key(|(i, len)| (*i, std::cmp::Reverse(*len)))
+        .and_then(|(i, len)| {
+            let rest = text.get(i + len..)?.trim();
+            Some((url(text.get(..i)?)?, (!rest.is_empty()).then(|| rest.to_string())?))
+        })
 }
 
 /// The site part of an address: "https://www.amazon.de/x" -> "www.amazon.de".
@@ -641,7 +713,54 @@ pub fn stepup(
     if local || ai == crate::settings::Ai::Thorough {
         return None;
     }
-    thorough_provider(has_key).map(|(spec, _)| spec).filter(|s| *s != planner)
+    thorough_provider(has_key)
+        .map(|(spec, _)| spec)
+        .filter(|s| *s != planner)
+}
+
+/// Whether the line presses Delete ("press del", "press shift+delete").
+pub fn presses_delete(summary: &str) -> bool {
+    summary
+        .strip_prefix("press ")
+        .and_then(|k| k.split([' ', '\n']).next())
+        .is_some_and(|keys| {
+            keys.split('+')
+                .any(|k| ["del", "delete", "forwarddelete", "entf"].contains(&k))
+        })
+}
+
+/// What a Delete would take, for the question. "drücken: del" alone did not
+/// say that "Start" was selected and not the file (19.12.2026).
+pub fn delete_text(names: &[String]) -> String {
+    match names {
+        [] => "Achtung: Windive kann nicht erkennen, was gerade markiert ist. Im Zweifel „Nein“.".into(),
+        [one] => format!("Markiert ist: „{one}“"),
+        more => {
+            let first: Vec<String> = more.iter().take(3).map(|n| format!("„{n}“")).collect();
+            let rest = more.len() - first.len();
+            let tail = if rest > 0 {
+                format!(" und {rest} weitere")
+            } else {
+                String::new()
+            };
+            format!("Markiert sind {}: {}{tail}", more.len(), first.join(", "))
+        }
+    }
+}
+
+/// `press return (the focused element is field "Dateiname:", where Return
+/// may send)` in German.
+fn return_in_field(summary: &str) -> Option<String> {
+    let (_, rest) = summary.split_once(" (the focused element is ")?;
+    let (field, tail) = rest.split_once(", where Return may send)")?;
+    let name = field
+        .split_once(' ')
+        .map_or(field, |(_, n)| n)
+        .trim_matches(['"', ':', ' ']);
+    Some(format!(
+        "Enter drücken im Feld „{}“. Das kann etwas abschicken oder speichern.{tail}",
+        name.trim_end_matches(':')
+    ))
 }
 
 /// `click 133 237 (button "Senden")` without the point: the name says what
@@ -650,9 +769,14 @@ fn named_click(summary: &str) -> Option<String> {
     let rest = summary.strip_prefix("click ")?;
     let (point, name) = rest.split_once(" (")?;
     let (first, tail) = name.split_once('\n').map_or((name, None), |(a, b)| (a, Some(b)));
-    let numbers = point.split(' ').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let numbers = point
+        .split(' ')
+        .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     let first = first.strip_suffix(')').filter(|_| numbers)?;
-    Some(format!("click {first}{}", tail.map(|t| format!("\n{t}")).unwrap_or_default()))
+    Some(format!(
+        "click {first}{}",
+        tail.map(|t| format!("\n{t}")).unwrap_or_default()
+    ))
 }
 
 pub fn fallback(planner: &str, has_key: impl Fn(&str) -> bool) -> Option<&'static str> {
@@ -1001,7 +1125,9 @@ pub fn friendly(line: &str) -> String {
 /// element is unknown)") in plain German, keeping what will be typed or
 /// pressed exactly as the brain wrote it.
 pub fn confirm_text(summary: &str) -> String {
-    let mut s = named_click(summary).unwrap_or_else(|| summary.to_string());
+    let mut s = named_click(summary)
+        .or_else(|| return_in_field(summary))
+        .unwrap_or_else(|| summary.to_string());
     for (en, de) in [
         (
             " (the focused element is unknown)",
@@ -1034,6 +1160,10 @@ mod tests {
             "klicken: button \"Senden\"\nText im Feld: \"a (b)\""
         );
         assert_eq!(confirm_text("click 133 237"), "klicken: 133 237");
+        assert_eq!(
+            confirm_text("press return (the focused element is field \"Dateiname:\", where Return may send)"),
+            "Enter drücken im Feld „Dateiname“. Das kann etwas abschicken oder speichern."
+        );
     }
 
     #[test]
@@ -1158,6 +1288,38 @@ mod tests {
             open: open.map(String::from),
             rest: rest.map(String::from),
         }
+    }
+
+    #[test]
+    fn an_address_with_a_task_on_it() {
+        assert_eq!(
+            address_and_rest("Öffne de.wikipedia.org/wiki/Bremen und scroll runter bis Geschichte"),
+            Some((
+                "https://de.wikipedia.org/wiki/Bremen".into(),
+                "scroll runter bis Geschichte".into()
+            ))
+        );
+        assert_eq!(address_and_rest("Öffne Chrome und geh auf x.com"), None);
+        assert_eq!(address_and_rest("Öffne x.com"), None);
+        assert_eq!(
+            url("Öffne youtube.com/watch?v=dQw4w9WgXcQ").as_deref(),
+            Some("https://youtube.com/watch?v=dQw4w9WgXcQ")
+        );
+    }
+
+    #[test]
+    fn a_comma_splits_too() {
+        assert_eq!(
+            parse("Öffne den Ordner Downloads, markiere die oberste Datei und drück Entf"),
+            r(
+                Some("Ordner Downloads"),
+                Some("markiere die oberste Datei und drück Entf")
+            )
+        );
+        assert_eq!(
+            parse("Öffne Chrome, dann geh auf x.com"),
+            r(Some("Chrome"), Some("geh auf x.com"))
+        );
     }
 
     #[test]
@@ -1326,8 +1488,15 @@ mod tests {
         assert_eq!(stepup(Ai::Fast, false, quick, mine), Some(sonnet));
         assert_eq!(stepup(Ai::Live, false, quick, mine), Some(sonnet));
         assert_eq!(stepup(Ai::Thorough, false, sonnet, mine), None);
-        assert_eq!(stepup(Ai::Local, true, "ollama:qwen2.5vl:7b", mine), None, "Lokal stays on the PC");
-        assert_eq!(stepup(Ai::Fast, false, "deepseek:deepseek-flash", |k| k == "DEEPSEEK_API_KEY"), None);
+        assert_eq!(
+            stepup(Ai::Local, true, "ollama:qwen2.5vl:7b", mine),
+            None,
+            "Lokal stays on the PC"
+        );
+        assert_eq!(
+            stepup(Ai::Fast, false, "deepseek:deepseek-flash", |k| k == "DEEPSEEK_API_KEY"),
+            None
+        );
     }
 
     #[test]
@@ -1338,6 +1507,30 @@ mod tests {
             "  Schritt 1: kein Zielprogramm"
         );
         assert_eq!(friendly("say: Fertig"), "» Fertig");
+    }
+
+    #[test]
+    fn a_delete_question_says_what_goes() {
+        assert!(super::presses_delete("press del"));
+        assert!(super::presses_delete("press shift+delete"));
+        assert!(!super::presses_delete("press return"));
+        assert!(!super::presses_delete("type \"del\""));
+        let n = |v: &[&str]| super::delete_text(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(n(&["Start"]), "Markiert ist: „Start“");
+        assert!(n(&[]).starts_with("Achtung"));
+        assert_eq!(n(&["a", "b", "c", "d"]), "Markiert sind 4: „a“, „b“, „c“ und 1 weitere");
+    }
+
+    #[test]
+    fn writing_after_opening_gets_an_empty_page() {
+        use super::wants_new_page as new;
+        assert!(new("Notepad", "schreib: Einkaufsliste: Käse", "launcher.log – Editor"));
+        assert!(new("WINWORD", "Schreib einen Brief", "Word"));
+        assert!(!new("Notepad", "schreib: Käse", "Unbenannt – Editor"));
+        assert!(!new("Notepad", "schreib darunter: Käse", "liste.txt – Editor"));
+        assert!(new("Notepad", "schreib: hier ist Käse", "liste.txt – Editor"));
+        assert!(!new("Notepad", "speichere das", "liste.txt – Editor"));
+        assert!(!new("chrome", "schreib: Käse", "YouTube"));
     }
 
     #[test]

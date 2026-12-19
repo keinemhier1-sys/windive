@@ -22,11 +22,16 @@ pub enum Quick {
         what: String,
     },
     /// "um 15 Uhr": at this hour and minute today (tomorrow if past).
+    /// `twelve`: "viertel nach drei" may be 3:15 or 15:15.
     RemindAt {
         hour: u32,
         minute: u32,
+        twelve: bool,
+        tomorrow: bool,
         what: String,
     },
+    /// Only an answer: "Timer 0 Minuten".
+    Say(String),
     ReadSelection,
     Again,
     DictateOn,
@@ -96,12 +101,15 @@ fn any(t: &str, words: &[&str]) -> bool {
     words.contains(&t)
 }
 
-const NUMBERS: [(&str, u64); 21] = [
+const NUMBERS: [(&str, u64); 28] = [
     ("eine", 1),
     ("einer", 1),
     ("ein", 1),
     ("eins", 1),
+    ("einen", 1),
+    ("null", 0),
     ("zwei", 2),
+    ("zwo", 2),
     ("drei", 3),
     ("vier", 4),
     ("fünf", 5),
@@ -112,26 +120,117 @@ const NUMBERS: [(&str, u64); 21] = [
     ("zehn", 10),
     ("elf", 11),
     ("zwölf", 12),
-    ("fünfzehn", 15),
+    ("sechzehn", 16),
+    ("siebzehn", 17),
     ("zwanzig", 20),
     ("dreißig", 30),
     ("vierzig", 40),
     ("fünfzig", 50),
     ("sechzig", 60),
+    ("siebzig", 70),
+    ("achtzig", 80),
+    ("neunzig", 90),
 ];
 
-fn number(w: &str) -> Option<u64> {
-    if w == "halbe" {
-        return None;
+/// "fünfundzwanzig", "dreizehn", "zweihundertfünfzig", "dreitausend".
+fn number_word(w: &str) -> Option<u64> {
+    if let Some((_, v)) = NUMBERS.iter().find(|(n, _)| *n == w) {
+        return Some(*v);
     }
-    w.parse()
-        .ok()
-        .or_else(|| NUMBERS.iter().find(|(n, _)| *n == w).map(|(_, v)| *v))
+    for (big, value) in [("tausend", 1000), ("hundert", 100)] {
+        if let Some((a, b)) = w.split_once(big) {
+            let a = if a.is_empty() {
+                1
+            } else {
+                number_word(a).filter(|n| *n < 1000)?
+            };
+            let b = b.strip_prefix("und").unwrap_or(b);
+            let b = if b.is_empty() {
+                0
+            } else {
+                number_word(b).filter(|n| *n < value)?
+            };
+            return Some(a * value + b);
+        }
+    }
+    if let Some((a, b)) = w.split_once("und") {
+        let (a, b) = (number_word(a)?, number_word(b)?);
+        return (a < 10 && (20..100).contains(&b) && b % 10 == 0).then_some(a + b);
+    }
+    let a = number_word(w.strip_suffix("zehn")?)?;
+    (3..10).contains(&a).then_some(a + 10)
+}
+
+/// "zwei komma fünf liter" -> "2,5 liter": the numbers around a spoken
+/// "Komma". Any other "Komma" stays.
+pub fn spoken_decimals(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        if words.get(i + 1).is_some_and(|w| w.eq_ignore_ascii_case("komma"))
+            && let Some(a) = number(&words[i].to_lowercase())
+        {
+            let mut frac = String::new();
+            let mut j = i + 2;
+            while let Some(n) = words.get(j).and_then(|w| number(&w.to_lowercase())) {
+                frac.push_str(&n.to_string());
+                j += 1;
+            }
+            if !frac.is_empty() {
+                out.push(format!("{a},{frac}"));
+                i = j;
+                continue;
+            }
+        }
+        out.push(words[i].to_string());
+        i += 1;
+    }
+    out.join(" ")
+}
+
+/// "1,5 stunden" -> "90 minuten": durations are whole numbers of a unit.
+fn whole_durations(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    for i in 1..words.len() {
+        let unit = match words[i].to_lowercase() {
+            u if u.starts_with("stunde") => "minuten",
+            u if u.starts_with("minute") => "sekunden",
+            _ => continue,
+        };
+        if words[i - 1].contains([',', '.'])
+            && let Ok(v) = words[i - 1].replace(',', ".").parse::<f64>()
+            && (0.0..10_000.0).contains(&v)
+        {
+            out[i - 1] = format!("{}", (v * 60.0).round() as u64);
+            out[i] = unit.into();
+        }
+    }
+    out.join(" ")
+}
+
+pub fn number(w: &str) -> Option<u64> {
+    w.parse().ok().or_else(|| number_word(w))
 }
 
 /// "10 minuten", "eine stunde", "30 sekunden", "anderthalb stunden",
-/// "eine halbe stunde": the duration and how many words it took.
+/// "eine halbe stunde", "1 stunde und 30 minuten": the duration and how
+/// many words it took.
 fn duration(words: &[&str]) -> Option<(Duration, usize)> {
+    let (mut total, mut used) = one_duration(words)?;
+    loop {
+        let and = usize::from(words.get(used) == Some(&"und"));
+        let Some((d, n)) = one_duration(&words[used + and..]).filter(|(d, _)| *d < total) else {
+            break;
+        };
+        total = total.checked_add(d)?;
+        used += and + n;
+    }
+    Some((total, used))
+}
+
+fn one_duration(words: &[&str]) -> Option<(Duration, usize)> {
     let unit = |w: &str| -> Option<u64> {
         match w {
             "sekunde" | "sekunden" | "sek" => Some(1),
@@ -144,10 +243,13 @@ fn duration(words: &[&str]) -> Option<(Duration, usize)> {
         ["eine", "halbe", u, ..] | ["einer", "halben", u, ..] if unit(u) == Some(3600) => {
             Some((Duration::from_secs(1800), 3))
         }
+        ["halbe" | "halben", u, ..] if unit(u) == Some(3600) => Some((Duration::from_secs(1800), 2)),
+        ["eine" | "einer", "viertelstunde", ..] => Some((Duration::from_secs(900), 2)),
+        ["eine" | "einer", "dreiviertelstunde", ..] => Some((Duration::from_secs(2700), 2)),
         ["anderthalb", u, ..] | ["eineinhalb", u, ..] if unit(u).is_some() => {
             Some((Duration::from_secs(unit(u)? * 3 / 2), 2))
         }
-        [n, u, ..] => Some((Duration::from_secs(number(n)? * unit(u)?), 2)),
+        [n, u, ..] => Some((Duration::from_secs(number(n)?.checked_mul(unit(u)?)?), 2)),
         _ => None,
     }
 }
@@ -203,9 +305,17 @@ pub fn parse(text: &str) -> Option<Quick> {
             after,
             what: own_words(text, &what),
         },
-        Quick::RemindAt { hour, minute, what } => Quick::RemindAt {
+        Quick::RemindAt {
             hour,
             minute,
+            twelve,
+            tomorrow,
+            what,
+        } => Quick::RemindAt {
+            hour,
+            minute,
+            twelve,
+            tomorrow,
             what: own_words(text, &what),
         },
         Quick::ListAdd { list, items } => Quick::ListAdd {
@@ -426,6 +536,7 @@ fn parse_words(text: &str) -> Option<Quick> {
         return Some(DictateOff);
     }
 
+    let t = norm(&whole_durations(&spoken_decimals(text)));
     let words: Vec<&str> = t.split(' ').collect();
     // "timer (auf|für) 10 minuten", "stell einen timer auf 5 minuten",
     // "wecker in 20 minuten"
@@ -440,10 +551,7 @@ fn parse_words(text: &str) -> Option<Quick> {
             rest = tail;
         }
         if let Some((after, _)) = duration(rest) {
-            return Some(Remind {
-                after,
-                what: "Der Timer ist abgelaufen.".into(),
-            });
+            return Some(remind(after, "Der Timer ist abgelaufen.".into()));
         }
     }
     // "erinnere mich in 20 minuten an die wäsche", "erinnere mich um 15 uhr an X"
@@ -454,28 +562,104 @@ fn parse_words(text: &str) -> Option<Quick> {
         {
             rest = tail;
         }
-        match rest {
-            ["in", tail @ ..] => {
-                let (after, n) = duration(tail)?;
-                let what = reminder_text(&tail[n..]);
-                return Some(Remind {
-                    after,
-                    what: remind_line(&what),
-                });
+        // The time first ("in 20 minuten an die wäsche"), or last ("an die
+        // wäsche in 20 minuten"): then it must end the sentence.
+        if let Some((when, used)) = time(rest) {
+            return Some(when.remind(&reminder_text(&rest[used..])));
+        }
+        for i in 1..rest.len() {
+            if let Some((when, used)) = time(&rest[i..])
+                && i + used == rest.len()
+            {
+                return Some(when.remind(&reminder_text(&rest[..i])));
             }
-            ["um", time, tail @ ..] => {
-                let (hour, minute, used) = clock(time, tail)?;
-                let what = reminder_text(&tail[used..]);
-                return Some(RemindAt {
-                    hour,
-                    minute,
-                    what: remind_line(&what),
-                });
-            }
-            _ => {}
         }
     }
     None
+}
+
+enum When {
+    After(Duration),
+    At {
+        hour: u32,
+        minute: u32,
+        twelve: bool,
+        tomorrow: bool,
+    },
+}
+
+impl When {
+    fn remind(self, what: &str) -> Quick {
+        let what = remind_line(what);
+        match self {
+            When::After(after) => remind(after, what),
+            When::At {
+                hour,
+                minute,
+                twelve,
+                tomorrow,
+            } => Quick::RemindAt {
+                hour,
+                minute,
+                twelve,
+                tomorrow,
+                what,
+            },
+        }
+    }
+}
+
+/// "in 20 minuten", "um 15 uhr", "morgen um halb acht", "um 9 uhr morgen".
+fn time(words: &[&str]) -> Option<(When, usize)> {
+    if let ["in", tail @ ..] = words {
+        let (after, n) = duration(tail)?;
+        return Some((When::After(after), n + 1));
+    }
+    let (day, rest) = match words {
+        ["morgen" | "heute", tail @ ..] => (words.first(), tail),
+        _ => (None, words),
+    };
+    let ["um", at, tail @ ..] = rest else { return None };
+    let (hour, minute, twelve, n) = clock(at, tail)?;
+    let mut used = usize::from(day.is_some()) + 2 + n;
+    // "um 9 uhr morgen", but "um 9 uhr morgen früh aufstehen" stays.
+    let after = words
+        .get(used)
+        .filter(|w| day.is_none() && ["morgen", "heute"].contains(w));
+    used += usize::from(after.is_some());
+    Some((
+        When::At {
+            hour,
+            minute,
+            twelve,
+            tomorrow: day.or(after) == Some(&"morgen"),
+        },
+        used,
+    ))
+}
+
+fn remind(after: Duration, what: String) -> Quick {
+    match after.as_secs() {
+        0 => Quick::Say("Null geht nicht. Sag mir eine Dauer, etwa „Timer 5 Minuten“.".into()),
+        s if s > 366 * 86_400 => Quick::Say("Das ist mir zu lang, ein Jahr ist das Höchste.".into()),
+        _ => Quick::Remind { after, what },
+    }
+}
+
+/// Seconds from `now` (seconds since midnight) until a [`Quick::RemindAt`].
+pub fn wait_until(now: u64, hour: u32, minute: u32, twelve: bool, tomorrow: bool) -> u64 {
+    const DAY: u64 = 86_400;
+    let at = u64::from(hour) * 3600 + u64::from(minute) * 60;
+    if tomorrow {
+        // "Morgen um drei" is the afternoon, "morgen um halb acht" is not.
+        let at = if twelve && hour < 6 { at + DAY / 2 } else { at };
+        return at + DAY - now;
+    }
+    let mut next = if at > now { at } else { at + DAY };
+    if twelve && at + DAY / 2 > now && at + DAY / 2 < next {
+        next = at + DAY / 2;
+    }
+    next - now
 }
 
 fn remind_line(what: &str) -> String {
@@ -486,20 +670,52 @@ fn remind_line(what: &str) -> String {
     }
 }
 
-/// "15 uhr", "15:30", "15 uhr 30", "halb vier" is left to the model.
-fn clock(time: &str, tail: &[&str]) -> Option<(u32, u32, usize)> {
+/// "15 uhr", "15:30", "15 uhr 30", "halb vier", "viertel nach drei",
+/// "zehn vor acht": hour, minute, whether it may be morning or afternoon,
+/// and how many words of `tail` it took.
+fn clock(time: &str, tail: &[&str]) -> Option<(u32, u32, bool, usize)> {
+    let (h, m, mut twelve, mut used) = said_clock(time, tail)?;
+    let mut hour = h;
+    match tail.get(used) {
+        Some(&("nachmittags" | "abends")) if h < 12 => (hour, twelve, used) = (h + 12, false, used + 1),
+        Some(&("nachmittags" | "abends" | "morgens" | "früh" | "nachts" | "vormittags" | "mittags")) => {
+            (twelve, used) = (false, used + 1);
+        }
+        _ => {}
+    }
+    Some((hour, m, twelve, used))
+}
+
+fn said_clock(time: &str, tail: &[&str]) -> Option<(u32, u32, bool, usize)> {
+    let hour = |w: &&str| number(w).filter(|h| (1..=12).contains(h)).map(|h| h as u32 % 12);
+    let before = |h: u32| (h + 11) % 12;
+    let uhr = |n: usize| n + usize::from(tail.get(n) == Some(&"uhr"));
+    match (time, tail) {
+        ("halb", [h, ..]) => return Some((before(hour(h)?), 30, true, uhr(1))),
+        ("dreiviertel", [h, ..]) => return Some((before(hour(h)?), 45, true, uhr(1))),
+        ("viertel", ["nach", h, ..]) => return Some((hour(h)?, 15, true, uhr(2))),
+        ("viertel", ["vor", h, ..]) => return Some((before(hour(h)?), 45, true, uhr(2))),
+        (m, ["nach", h, ..]) => return Some((hour(h)?, number(m).filter(|m| *m < 30)? as u32, true, uhr(2))),
+        (m, ["vor", h, ..]) => {
+            let m = number(m).filter(|m| (1..30).contains(m))? as u32;
+            return Some((before(hour(h)?), 60 - m, true, uhr(2)));
+        }
+        _ => {}
+    }
     if let Some((h, m)) = time.split_once(':') {
         let (h, m) = (h.parse().ok()?, m.parse().ok()?);
         let used = usize::from(tail.first() == Some(&"uhr"));
-        return (h < 24 && m < 60).then_some((h, m, used));
+        return (h < 24 && m < 60).then_some((h, m, false, used));
     }
-    let h: u32 = number(time)? as u32;
+    let h = u32::try_from(number(time)?).ok()?;
     if tail.first() != Some(&"uhr") {
         return None;
     }
-    let m = tail.get(1).and_then(|w| w.parse::<u32>().ok());
+    let m = tail.get(1).and_then(|w| number(w)).and_then(|m| u32::try_from(m).ok());
+    // Nobody asks for "drei Uhr" at night without saying so.
+    let twelve = (1..6).contains(&h);
     let used = 1 + usize::from(m.is_some());
-    (h < 24 && m.unwrap_or(0) < 60).then_some((h, m.unwrap_or(0), used))
+    (h < 24 && m.unwrap_or(0) < 60).then_some((h, m.unwrap_or(0), twelve, used))
 }
 
 /// "klick auf den speichern knopf", "drück ok", "klick 3", "nummern zeigen"
@@ -836,7 +1052,7 @@ impl P {
 /// "Was ist 12 mal 7?", "rechne 15 prozent von 80", "wurzel aus 144":
 /// only when the whole rest is a sum with at least one operation.
 pub fn calc(text: &str) -> Option<(String, f64)> {
-    let t = text.trim().to_lowercase();
+    let t = spoken_decimals(text).to_lowercase();
     let t = t.trim_end_matches(['?', '!', '.']).trim();
     let rest = CALC_LEAD.iter().find_map(|l| t.strip_prefix(l)).unwrap_or(t);
     let toks = tokens(rest)?;
@@ -968,6 +1184,8 @@ mod tests {
             Some(RemindAt {
                 hour: 15,
                 minute: 0,
+                twelve: false,
+                tomorrow: false,
                 what: "Erinnerung: den Termin".into()
             })
         );
@@ -976,10 +1194,83 @@ mod tests {
             Some(RemindAt {
                 hour: 9,
                 minute: 30,
+                twelve: false,
+                tomorrow: false,
                 what: "Erinnerung: Tabletten".into()
             })
         );
         assert_eq!(parse("Erinnere mich irgendwann"), None);
+    }
+
+    #[test]
+    fn spoken_numbers_and_times() {
+        for (w, n) in [
+            ("neunzig", 90),
+            ("fünfundzwanzig", 25),
+            ("einundzwanzig", 21),
+            ("dreizehn", 13),
+            ("siebzehn", 17),
+            ("zweihundertfünfzig", 250),
+            ("tausend", 1000),
+            ("dreitausendzweihundert", 3200),
+        ] {
+            assert_eq!(number(w), Some(n), "{w}");
+        }
+        for w in ["hund", "undzwanzig", "zehnzehn", "und", "hundertx", ""] {
+            assert_eq!(number(w), None, "{w}");
+        }
+        let after = |t: &str| match parse(t) {
+            Some(Remind { after, .. }) => after.as_secs(),
+            q => panic!("{t}: {q:?}"),
+        };
+        assert_eq!(after("Timer neunzig Sekunden"), 90);
+        assert_eq!(after("Timer 1 Stunde und 30 Minuten"), 5400);
+        assert_eq!(after("Timer 1,5 Stunden"), 5400);
+        assert_eq!(after("Timer zwei Komma fünf Minuten"), 150);
+        assert_eq!(after("Timer eine Viertelstunde"), 900);
+        assert_eq!(after("Timer 5000 Stunden"), 18_000_000);
+        for t in ["Timer 0 Minuten", "Timer 99999 Stunden"] {
+            assert!(matches!(parse(t), Some(Say(_))), "{t}");
+        }
+        assert_eq!(parse("Timer 99999999999999999 Stunden"), None);
+        assert_eq!(
+            parse("Erinnere mich an den Tee in zehn Minuten"),
+            Some(Remind {
+                after: Duration::from_secs(600),
+                what: "Erinnerung: den Tee".into()
+            })
+        );
+        let at = |t: &str| match parse(t) {
+            Some(RemindAt {
+                hour,
+                minute,
+                twelve,
+                tomorrow,
+                what,
+            }) => (hour, minute, twelve, tomorrow, what),
+            q => panic!("{t}: {q:?}"),
+        };
+        let bare = || "Erinnerung!".to_string();
+        assert_eq!(at("Erinnere mich um viertel nach drei"), (3, 15, true, false, bare()));
+        assert_eq!(at("Erinnere mich um viertel vor eins"), (0, 45, true, false, bare()));
+        assert_eq!(at("Erinnere mich um halb acht abends"), (19, 30, false, false, bare()));
+        assert_eq!(at("Erinnere mich um zehn vor acht"), (7, 50, true, false, bare()));
+        assert_eq!(
+            at("Erinnere mich morgen um 9 Uhr an den Zahnarzt"),
+            (9, 0, false, true, "Erinnerung: den Zahnarzt".into())
+        );
+        assert_eq!(
+            at("Erinnere mich an den Zahnarzt morgen um 9 Uhr"),
+            (9, 0, false, true, "Erinnerung: den Zahnarzt".into())
+        );
+        let h = |h: u64| h * 3600;
+        // Ten in the morning: a quarter past three is this afternoon.
+        assert_eq!(wait_until(h(10), 3, 15, true, false), h(5) + 900);
+        assert_eq!(wait_until(h(16), 3, 15, true, false), h(11) + 900);
+        assert_eq!(wait_until(h(1), 3, 15, true, false), h(2) + 900);
+        assert_eq!(wait_until(h(10), 9, 0, false, false), h(23));
+        assert_eq!(wait_until(h(10), 7, 30, true, true), h(21) + 1800);
+        assert_eq!(wait_until(h(10), 3, 0, true, true), h(29));
     }
 
     #[test]
@@ -993,6 +1284,8 @@ mod tests {
         assert_eq!(c("Was ist (3 + 4) * 2"), Some(14.0));
         assert_eq!(c("Wurzel aus 144"), Some(12.0));
         assert_eq!(c("was ist drei mal vier"), Some(12.0));
+        assert_eq!(c("was ist zwei komma fünf mal vier"), Some(10.0));
+        assert_eq!(c("was sind fünfundzwanzig Prozent von zweihundert"), Some(50.0));
         assert_eq!(c("Was ist das?"), None);
         assert_eq!(c("was ist 42"), None);
         assert_eq!(c("öffne Outlook"), None);

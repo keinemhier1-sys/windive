@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WM_CLOSE,
+    GetForegroundWindow, IsIconic, IsWindowVisible, PostMessageW, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
+    ShowWindow, WM_CLOSE,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -175,6 +176,94 @@ fn shell_open_with(what: &str, args: Option<&str>) -> bool {
     r.0 as isize > 32
 }
 
+/// Windows' own folders: how they are called, and whether the bare name is
+/// enough ("Öffne Downloads") or "Ordner" must be said ("Öffne Musik" may
+/// mean a player).
+const FOLDERS: [(&str, &str, bool); 20] = [
+    ("downloads", "shell:Downloads", true),
+    ("download", "shell:Downloads", false),
+    ("dokumente", "shell:Personal", true),
+    ("eigene dokumente", "shell:Personal", true),
+    ("eigene dateien", "shell:Personal", true),
+    ("bilder", "shell:My Pictures", false),
+    ("eigene bilder", "shell:My Pictures", true),
+    ("musik", "shell:My Music", false),
+    ("videos", "shell:My Video", false),
+    ("desktop", "shell:Desktop", false),
+    ("schreibtisch", "shell:Desktop", false),
+    ("papierkorb", "shell:RecycleBinFolder", true),
+    ("explorer", "shell:MyComputerFolder", true),
+    ("datei-explorer", "shell:MyComputerFolder", true),
+    ("datei explorer", "shell:MyComputerFolder", true),
+    ("dateiexplorer", "shell:MyComputerFolder", true),
+    ("windows explorer", "shell:MyComputerFolder", true),
+    ("dateimanager", "shell:MyComputerFolder", true),
+    ("dieser pc", "shell:MyComputerFolder", true),
+    ("arbeitsplatz", "shell:MyComputerFolder", true),
+];
+
+/// What to open for a folder by name: "Downloads", "Ordner Rechnungen",
+/// "Downloads-Ordner". A folder of the user's own must be called one, and is
+/// looked for by its exact name where people keep them.
+fn folder(name: &str) -> Option<String> {
+    let low = name.trim().trim_matches('"').to_lowercase();
+    let bare = ["ordner ", "verzeichnis "]
+        .iter()
+        .find_map(|p| low.strip_prefix(p))
+        .or_else(|| low.strip_suffix("ordner").map(|n| n.trim_end_matches(['-', ' '])));
+    let said = bare.unwrap_or(&low).trim();
+    if let Some((_, path, _)) = FOLDERS
+        .iter()
+        .find(|(n, _, alone)| *n == said && (*alone || bare.is_some()))
+    {
+        return Some((*path).to_string());
+    }
+    let said = bare?.trim().to_string();
+    let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
+    ["Desktop", "Documents", "Downloads", "Pictures", ""]
+        .iter()
+        .filter_map(|d| std::fs::read_dir(home.join(d)).ok())
+        .flat_map(|entries| entries.flatten())
+        .find(|e| e.file_name().to_string_lossy().to_lowercase() == said && e.path().is_dir())
+        .map(|e| e.path().to_string_lossy().into_owned())
+}
+
+/// Opens a folder window and waits for it. Explorer owns the desktop and
+/// the taskbar too, so its process being there says nothing: the window in
+/// front must be a folder's.
+fn open_folder(path: &str, name: &str, wait: Duration) -> Result<String, String> {
+    if !shell_open(path) {
+        return Err(format!("{name} ließ sich nicht öffnen"));
+    }
+    let start = Instant::now();
+    while start.elapsed() < wait {
+        std::thread::sleep(Duration::from_millis(200));
+        // SAFETY: plain query.
+        let front = unsafe { GetForegroundWindow() };
+        if probe::class_name(front) == "CabinetWClass" {
+            return Ok("explorer".into());
+        }
+    }
+    Err(format!("{name} wurde geöffnet, kam aber nicht nach vorn"))
+}
+
+/// German names of Windows' own programs and their executables.
+const SYSTEM_APPS: [(&str, &str); 7] = [
+    ("editor", "notepad"),
+    ("texteditor", "notepad"),
+    ("notizblock", "notepad"),
+    ("task-manager", "taskmgr"),
+    ("taskmanager", "taskmgr"),
+    ("task manager", "taskmgr"),
+    ("eingabeaufforderung", "cmd"),
+];
+
+/// Whether a start menu entry is called exactly `name`.
+fn same_name(link: &Path, name: &str) -> bool {
+    link.file_stem()
+        .is_some_and(|s| s.to_string_lossy().to_lowercase() == name.to_lowercase())
+}
+
 /// Open `name` and return the stem of the app that came to the front, to
 /// bind the session to. An app that is already open is brought forward.
 /// Otherwise ShellExecute tries the name itself (App Paths: chrome, msedge,
@@ -187,6 +276,11 @@ fn shell_open_with(what: &str, args: Option<&str>) -> bool {
 /// model, "Öffne Outlook" worked).
 fn plain(name: &str) -> &str {
     let name = name.trim().trim_matches('"');
+    // What Windows itself calls them in German: "Öffne den Editor" found
+    // "Registry Editor" in the start menu and opened that (19.12.2026).
+    if let Some((_, exe)) = SYSTEM_APPS.iter().find(|(said, _)| name.to_lowercase() == *said) {
+        return exe;
+    }
     const PREFIX: &str = "microsoft ";
     let has = name.len() > PREFIX.len()
         && name.is_char_boundary(PREFIX.len())
@@ -203,10 +297,10 @@ pub fn known(name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
-    if super::find_target(name).is_ok() || !start_menu_links(name).is_empty() {
+    if folder(name).is_some() || super::find_target(name).is_ok() || !start_menu_links(name).is_empty() {
         return true;
     }
-    if store_app_id(name).is_some() {
+    if store_app_id(name, false).is_some() {
         return true;
     }
     let exe = if name.to_lowercase().ends_with(".exe") {
@@ -221,8 +315,8 @@ pub fn known(name: &str) -> bool {
 /// Start-menu folders; Windows lists them only as start apps. "Öffne den
 /// Rechner" failed with "weder als Programm noch im Startmenü" (17.12.2026).
 /// Asks PowerShell's Get-StartApps for the first app whose name contains
-/// `name`, exact names first: slow (about a second), so only as the last try.
-fn store_app_id(name: &str) -> Option<String> {
+/// `name`, exact names first (`exact`: only those): slow (about a second), so only as the last try.
+fn store_app_id(name: &str, exact: bool) -> Option<String> {
     let clean: String = name
         .chars()
         .filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-' || *c == '.')
@@ -232,7 +326,8 @@ fn store_app_id(name: &str) -> Option<String> {
         return None;
     }
     let script = format!(
-        "$a = @(Get-StartApps); $m = @($a | Where-Object {{ $_.Name -eq '{clean}' }}) + @($a | Where-Object {{ $_.Name -like '*{clean}*' }}); if ($m) {{ $m[0].AppID }}"
+        "$a = @(Get-StartApps); $m = @($a | Where-Object {{ $_.Name -eq '{clean}' }}); if (-not {}) {{ $m += @($a | Where-Object {{ $_.Name -like '*{clean}*' }}) }}; if ($m) {{ $m[0].AppID }}",
+        if exact { "$true" } else { "$false" }
     );
     let mut cmd = std::process::Command::new("powershell.exe");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
@@ -250,6 +345,9 @@ pub fn open(name: &str, wait: Duration) -> Result<String, String> {
     if name.is_empty() {
         return Err("kein Programmname".into());
     }
+    if let Some(path) = folder(name) {
+        return open_folder(&path, name, wait);
+    }
     if let Ok(t) = super::find_target(name).or_else(|_| {
         restore(name);
         super::find_target(name)
@@ -259,11 +357,17 @@ pub fn open(name: &str, wait: Duration) -> Result<String, String> {
     }
     // SAFETY: plain query.
     let before = unsafe { GetForegroundWindow() };
-    let launched = shell_open(name)
-        || start_menu_links(name)
-            .first()
+    // The exact name everywhere before one that only contains it.
+    let links = start_menu_links(name);
+    let link = |exact: bool| {
+        links
+            .iter()
+            .find(|l| !exact || same_name(l, name))
             .is_some_and(|l| shell_open(&l.to_string_lossy()))
-        || store_app_id(name).is_some_and(|id| shell_open(&format!("shell:AppsFolder\\{id}")));
+    };
+    let store =
+        |exact: bool| store_app_id(name, exact).is_some_and(|id| shell_open(&format!("shell:AppsFolder\\{id}")));
+    let launched = shell_open(name) || link(true) || (!links.is_empty() && store(true)) || link(false) || store(false);
     if !launched {
         return Err(format!("„{name}“ wurde weder als Programm noch im Startmenü gefunden"));
     }
@@ -309,6 +413,12 @@ pub fn open_url(url: &str, browser: Option<&str>) -> Result<(), String> {
     } else {
         Err(format!("{url} ließ sich nicht öffnen"))
     }
+}
+
+/// The title of the window in front.
+pub fn front_title() -> String {
+    // SAFETY: plain query.
+    probe::title(unsafe { GetForegroundWindow() }.0 as isize)
 }
 
 /// Bring the topmost window of `name` to the front (Drive mode types only
@@ -375,11 +485,30 @@ mod tests {
     #[test]
     #[ignore]
     fn the_calculator_is_found_as_a_start_app() {
-        assert!(super::store_app_id("Rechner").is_some_and(|id| id.contains("WindowsCalculator")));
-        assert!(super::store_app_id("Gibtsnichtxyz").is_none());
+        assert!(super::store_app_id("Rechner", false).is_some_and(|id| id.contains("WindowsCalculator")));
+        assert!(super::store_app_id("Gibtsnichtxyz", false).is_none());
     }
 
     use super::*;
+
+    #[test]
+    fn folders_are_opened_by_name() {
+        assert_eq!(folder("Ordner Downloads").as_deref(), Some("shell:Downloads"));
+        assert_eq!(folder("Download-Ordner").as_deref(), Some("shell:Downloads"));
+        assert_eq!(folder("Explorer").as_deref(), Some("shell:MyComputerFolder"));
+        assert_eq!(folder("Ordner Musik").as_deref(), Some("shell:My Music"));
+        assert_eq!(folder("Musik"), None);
+        assert_eq!(folder("Outlook"), None);
+        assert_eq!(folder("Ordner Gibtsnichtxyz"), None);
+    }
+
+    #[test]
+    fn the_editor_is_notepad_and_not_the_registry_editor() {
+        assert_eq!(plain("Editor"), "notepad");
+        assert_eq!(plain(" \"Task-Manager\" "), "taskmgr");
+        assert!(same_name(Path::new(r"C:\x\Word.lnk"), "word"));
+        assert!(!same_name(Path::new(r"C:\x\Registry Editor.lnk"), "editor"));
+    }
 
     #[test]
     fn stem_drops_folder_and_exe() {

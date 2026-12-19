@@ -83,6 +83,18 @@ pub fn live_voice() -> Vec<u8> {
     std::mem::take(&mut *LIVE_VOICE.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// Words the task no longer picked up because it ended just then: the
+/// caller runs them as the next request instead of dropping them.
+pub fn unheard() -> Vec<String> {
+    take_steer()
+        .into_iter()
+        .filter_map(|s| match s {
+            Steer::Say(t) if !t.trim().is_empty() => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
 fn take_steer() -> Vec<Steer> {
     std::mem::take(&mut *STEER.lock().unwrap_or_else(|e| e.into_inner()))
 }

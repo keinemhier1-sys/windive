@@ -77,13 +77,14 @@ pub fn libs() -> Option<PathBuf> {
     Some(dir()?.join(tag.map_or_else(|| "libs".to_string(), |t| format!("libs-{t}"))))
 }
 
-/// "cp313" for a Python whose folder holds python313.dll.
+/// "cp313" for a Python whose folder holds python313.dll. The newest counts:
+/// an update leaves the DLL of the Python before it in place (19.12.2026).
 pub fn python_tag(python: &Path) -> Option<String> {
-    std::fs::read_dir(python.parent()?).ok()?.flatten().find_map(|e| {
+    let minor = std::fs::read_dir(python.parent()?).ok()?.flatten().filter_map(|e| {
         let name = e.file_name().to_string_lossy().to_lowercase();
-        let digits = name.strip_prefix("python3")?.strip_suffix(".dll")?.to_string();
-        (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())).then(|| format!("cp3{digits}"))
-    })
+        name.strip_prefix("python3")?.strip_suffix(".dll")?.parse::<u32>().ok()
+    });
+    minor.max().map(|m| format!("cp3{m}"))
 }
 
 /// Whether the one-time setup has run (for the Python Windive runs).
@@ -408,6 +409,7 @@ mod python_tag_tests {
         let dir = std::env::temp_dir().join(format!("windive-pytag-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("python3.dll"), b"").unwrap();
+        std::fs::write(dir.join("python312.dll"), b"").unwrap(); // left by an update
         std::fs::write(dir.join("python313.dll"), b"").unwrap();
         let tag = super::python_tag(&dir.join("python.exe"));
         let _ = std::fs::remove_dir_all(&dir);

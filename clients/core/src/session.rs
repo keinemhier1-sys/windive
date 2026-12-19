@@ -686,6 +686,11 @@ impl<T: Transport> Client<T> {
         {
             self.typed.push(t);
         }
+        // A fresh page: the text that went into the wrong one is not there
+        // yet (Notepad, 19.12.2026).
+        if result.is_ok() && matches!(c.line.trim().to_lowercase().as_str(), "press ctrl+n" | "press ctrl+t") {
+            self.typed.clear();
+        }
         result
     }
 

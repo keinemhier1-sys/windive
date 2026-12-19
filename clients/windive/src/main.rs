@@ -19,6 +19,7 @@ mod memory;
 mod more;
 mod settings;
 mod task;
+mod trash;
 
 #[cfg(windows)]
 mod act;

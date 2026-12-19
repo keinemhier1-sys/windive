@@ -195,6 +195,9 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
 }
 
+/// How long Excel gets to finish one cell before the next one is typed.
+const EXCEL_CELL_GAP: Duration = Duration::from_millis(120);
+
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
     let mut focus: Option<HWND> = None;
@@ -235,6 +238,16 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
                 let extended = keys::EXTENDED_VKS.contains(&vk);
                 post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
+                // Excel takes the next WM_CHAR out of its queue together with
+                // a Return or Tab. Posted without a pause that was the first
+                // character of the next cell: "5\n7\n9\n=SUM(…)" left 5, two
+                // empty cells and "SUM(…)" (19.12.2026).
+                if msg == background::WM_KEYUP
+                    && matches!(vk, keys::VK_RETURN | keys::VK_TAB)
+                    && probe::class_name(h).to_ascii_uppercase().starts_with("EXCEL")
+                {
+                    std::thread::sleep(EXCEL_CELL_GAP);
+                }
             }
             Msg::Char { unit } => {
                 let h = match focus {

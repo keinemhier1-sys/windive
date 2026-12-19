@@ -1529,3 +1529,18 @@ def test_live_start_error_hides_proxy_passwords_with_slash_or_at(monkeypatch, ca
     for text in (shown, log):
         assert "InvalidProxy" in text and "127.0.0.1:9" in text
         assert "Pr0xy" not in text and "S3cret" not in text, text
+
+
+def test_the_page_of_an_editor_is_a_text_field_and_a_web_page_is_not():
+    from types import SimpleNamespace
+
+    from freefall.server.dispatch import SessionBrain
+
+    def takes(app, role):
+        brain = SessionBrain.__new__(SessionBrain)
+        brain.executor = SimpleNamespace(s=SimpleNamespace(target_app=app))
+        return brain.takes_text({"role": role})
+
+    assert takes("Notepad", "document") and takes("WINWORD.EXE", "document")
+    assert not takes("chrome", "document") and not takes(None, "document")
+    assert takes("chrome", "field") and not takes("Notepad", "button")

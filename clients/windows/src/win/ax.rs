@@ -16,16 +16,16 @@
 use freefall_client_core::backend::{Accessibility, AxAction};
 use freefall_client_core::privacy::{AxNode, TargetBinding};
 use freefall_client_core::protocol::AxElement;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
-    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_WindowIsModalPropertyId,
+    IUIAutomationSelectionPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern, TreeScope_Subtree,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_SelectionItemPatternId, UIA_SelectionPatternId, UIA_TogglePatternId,
+    UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::core::BSTR;
 
@@ -74,6 +74,55 @@ pub struct WinAx {
     /// Live elements of the last read, indexed by `UiaElement::handle`.
     store: Vec<IUIAutomationElement>,
     last: Vec<UiaElement>,
+}
+
+/// What is selected in the list or tree with keyboard focus, for a question
+/// before Delete: None in a text field (Delete takes a character there), an
+/// empty list when it cannot be told. Reads on a thread of its own and gives
+/// up after a second: an app that does not answer must not hold the question.
+pub fn selected() -> Option<Vec<String>> {
+    const EDIT: i32 = 50004;
+    const DOCUMENT: i32 = 50030;
+    const ITEMS: [i32; 3] = [50007, 50024, 50029]; // list, tree and data item
+    // SAFETY: plain current-value reads on this thread's own UIA client.
+    let read = || unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let e = uia.GetFocusedElement().ok()?;
+        if e.CurrentProcessId().ok()? as u32 == std::process::id() {
+            return Some(Vec::new());
+        }
+        let kind = e.CurrentControlType().ok()?.0;
+        if kind == EDIT || kind == DOCUMENT {
+            return None;
+        }
+        if !ITEMS.contains(&kind) {
+            return Some(Vec::new());
+        }
+        let item = e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId);
+        let all = item
+            .as_ref()
+            .ok()
+            .and_then(|p| p.CurrentSelectionContainer().ok())
+            .and_then(|c| {
+                c.GetCurrentPatternAs::<IUIAutomationSelectionPattern>(UIA_SelectionPatternId)
+                    .ok()
+            })
+            .and_then(|p| p.GetCurrentSelection().ok());
+        let mut names = Vec::new();
+        if let Some(all) = all {
+            for i in 0..all.Length().unwrap_or(0) {
+                names.extend(all.GetElement(i).and_then(|e| e.CurrentName()).map(|n| n.to_string()));
+            }
+        } else if item.is_ok_and(|p| p.CurrentIsSelected().is_ok_and(|b| b.as_bool())) {
+            names.extend(e.CurrentName().map(|n| n.to_string()));
+        }
+        Some(names)
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(read()));
+    rx.recv_timeout(std::time::Duration::from_secs(1))
+        .unwrap_or_else(|_| Some(Vec::new()))
 }
 
 impl WinAx {
@@ -217,7 +266,8 @@ impl Accessibility for WinAx {
     }
 
     fn front(&mut self) -> Option<TargetBinding> {
-        super::apps::front_pid().and_then(|pid| probe::start_time(pid).map(|start_time| TargetBinding { pid, start_time }))
+        super::apps::front_pid()
+            .and_then(|pid| probe::start_time(pid).map(|start_time| TargetBinding { pid, start_time }))
     }
 
     fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {

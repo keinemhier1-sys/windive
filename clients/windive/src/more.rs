@@ -64,7 +64,15 @@ fn words(text: &str) -> String {
 
 pub fn parse(text: &str) -> Option<More> {
     use More::*;
-    let t = words(text);
+    // `words` drops the sign: "-5 Grad" was converted as 5 (19.12.2026).
+    let signed: Vec<String> = text
+        .split_whitespace()
+        .map(|w| match w.strip_prefix(['-', '−', '–']) {
+            Some(n) if n.starts_with(|c: char| c.is_ascii_digit()) => format!("minus {n}"),
+            _ => w.to_string(),
+        })
+        .collect();
+    let t = words(&crate::quick::spoken_decimals(&signed.join(" ")));
     let t = t.as_str();
     let is = |list: &[&str]| list.contains(&t);
     if is(&[
@@ -199,7 +207,8 @@ fn day(s: &str) -> Option<(u32, u32, Option<i32>, String)> {
     let parts: Vec<&str> = s.split('.').filter(|p| !p.is_empty()).collect();
     let (d, m) = (parts.first()?.parse().ok()?, parts.get(1)?.parse().ok()?);
     let y = match parts.get(2) {
-        Some(y) => Some(y.parse().ok()?),
+        // "24.12.27"
+        Some(y) => Some(y.parse().map(|n: i32| if y.len() <= 2 { 2000 + n } else { n }).ok()?),
         None => None,
     };
     (parts.len() <= 3 && (1..=31).contains(&d) && (1..=12).contains(&m)).then(|| (d, m, y, s.to_string()))
@@ -257,6 +266,12 @@ const WEEKDAYS: [&str; 7] = [
     "Mittwoch",
 ];
 
+/// The 31st of April and the 29th of February 2027 do not exist.
+fn exists(y: i32, m: u32, d: u32) -> bool {
+    let next = if m == 12 { days(y + 1, 1, 1) } else { days(y, m + 1, 1) };
+    days(y, m, d) < next
+}
+
 fn weekday(y: i32, m: u32, d: u32) -> &'static str {
     WEEKDAYS[days(y, m, d).rem_euclid(7) as usize]
 }
@@ -284,12 +299,18 @@ pub fn date_answer(q: &More, today: (i32, u32, u32)) -> Option<String> {
         More::Week => Some(format!("Wir haben Kalenderwoche {}.", iso_week(ty, tm, td))),
         More::Weekday { day, month, year } => {
             let y = year.unwrap_or(ty);
+            if !exists(y, *month, *day) {
+                return Some(format!("Den {day}.{month}.{y} gibt es nicht."));
+            }
             Some(format!("Der {day}.{month}.{y} ist ein {}.", weekday(y, *month, *day)))
         }
         More::DaysUntil { day, month, year, name } => {
             let mut y = year.unwrap_or(ty);
             if year.is_none() && days(y, *month, *day) < now {
                 y += 1;
+            }
+            if !exists(y, *month, *day) {
+                return Some(format!("Den {day}.{month}.{y} gibt es nicht."));
             }
             let n = days(y, *month, *day) - now;
             let name = if name.contains('.') {
@@ -360,6 +381,12 @@ fn unit(s: &str) -> Option<&'static (&'static [&'static str], &'static str, f64,
 
 fn amount(s: &str) -> Option<f64> {
     let s = s.trim();
+    if let Some(rest) = s.strip_prefix("minus ").or_else(|| s.strip_prefix('-')) {
+        return amount(rest).map(|v| -v);
+    }
+    if let Some(n) = crate::quick::number(s) {
+        return Some(n as f64);
+    }
     let small = [
         ("ein", 1.0),
         ("eine", 1.0),
@@ -442,7 +469,11 @@ pub fn convert(t: &str) -> Option<String> {
         .trim_end_matches(" sind das")
         .trim_end_matches(" ist das");
     let (from, to) = s.rsplit_once(" in ")?;
-    let (num, from_unit) = from.trim().split_once(' ')?;
+    let from = from.trim();
+    // "minus 5 grad": the sign belongs to the number.
+    let cut = from.strip_prefix("minus ").map_or(0, |_| "minus ".len());
+    let gap = cut + from[cut..].find(' ')?;
+    let (num, from_unit) = (&from[..gap], &from[gap + 1..]);
     let v = amount(num)?;
     let a = unit(from_unit)?;
     let b = unit(to.trim_start_matches("grad ").trim()).or_else(|| unit(to))?;
@@ -493,6 +524,22 @@ mod tests {
             convert("20 grad in fahrenheit").unwrap(),
             "20 Grad Celsius sind 68 Grad Fahrenheit."
         );
+        let c = |t: &str| match parse(t) {
+            Some(More::Convert(s)) => s,
+            q => panic!("{t}: {q:?}"),
+        };
+        assert_eq!(
+            c("Minus 5 Grad in Fahrenheit"),
+            "-5 Grad Celsius sind 23 Grad Fahrenheit."
+        );
+        assert_eq!(c("-5 Grad in Fahrenheit"), "-5 Grad Celsius sind 23 Grad Fahrenheit.");
+        assert_eq!(
+            c("0 Fahrenheit in Celsius"),
+            "0 Grad Fahrenheit sind -17,78 Grad Celsius."
+        );
+        assert_eq!(c("1,5 Meilen in Kilometer"), "1,5 Meilen sind 2,41 Kilometer.");
+        assert_eq!(c("zwei komma fünf Liter in Gallonen"), "2,5 Liter sind 0,66 Gallonen.");
+        assert_eq!(c("zwanzig Zoll in Zentimeter"), "20 Zoll sind 50,8 Zentimeter.");
         assert_eq!(convert("5 meilen in kilogramm"), None);
         assert_eq!(convert("100 euro in dollar"), None);
     }
@@ -517,6 +564,17 @@ mod tests {
         );
         let q = parse("Welcher Wochentag ist der 24.12.2027?").unwrap();
         assert_eq!(date_answer(&q, today).unwrap(), "Der 24.12.2027 ist ein Freitag.");
+        for (t, a) in [
+            ("Welcher Wochentag ist der 30.2.2027?", "Den 30.2.2027 gibt es nicht."),
+            ("Wie viele Tage bis zum 31.4.?", "Den 31.4.2027 gibt es nicht."),
+            (
+                "Welcher Wochentag ist der 29.2.2028?",
+                "Der 29.2.2028 ist ein Dienstag.",
+            ),
+            ("Welcher Wochentag ist der 24.12.27?", "Der 24.12.2027 ist ein Freitag."),
+        ] {
+            assert_eq!(date_answer(&parse(t).unwrap(), today).unwrap(), a);
+        }
         assert_eq!(
             date_answer(&parse("Welche KW haben wir?").unwrap(), today).unwrap(),
             "Wir haben Kalenderwoche 51."

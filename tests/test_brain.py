@@ -298,7 +298,7 @@ def test_done_after_an_action_the_user_confirmed_is_not_retried():
 
     brain.gate.confirm = yes
     result = asyncio.run(brain.run("send the reply"))
-    assert result.status == "done" and result.summary == "sent"
+    assert result.status == "done" and result.summary.startswith("sent (Bitte nachsehen")
     assert len(provider.calls) == 1
 
 

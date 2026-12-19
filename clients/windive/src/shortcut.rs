@@ -6,7 +6,8 @@
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
-    VIRTUAL_KEY, VK_CONTROL, VK_F, VK_LEFT, VK_MENU, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_T, VK_TAB, VK_Z,
+    VIRTUAL_KEY, VK_0, VK_CONTROL, VK_F, VK_LEFT, VK_MENU, VK_N, VK_OEM_MINUS, VK_OEM_PLUS, VK_RIGHT, VK_SHIFT, VK_T,
+    VK_TAB, VK_W, VK_Z,
 };
 
 /// The keys for an English instant phrase that needs a modifier, held in
@@ -20,6 +21,9 @@ pub fn combo(instant: &str) -> Option<&'static [VIRTUAL_KEY]> {
         "zoom out" => &[VK_CONTROL, VK_OEM_MINUS],
         "go back" => &[VK_MENU, VK_LEFT],
         "go forward" => &[VK_MENU, VK_RIGHT],
+        "close tab" => &[VK_CONTROL, VK_W],
+        "reset zoom" => &[VK_CONTROL, VK_0],
+        "new page" => &[VK_CONTROL, VK_N],
         "undo" => &[VK_CONTROL, VK_Z],
         "find" => &[VK_CONTROL, VK_F],
         _ => return None,

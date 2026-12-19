@@ -113,6 +113,8 @@ RETARGET_POLL_S = 0.05
 # Roles that keep keyboard focus once clicked or pressed (Return there
 # submits the field's form or does nothing; it presses no button).
 # "field" and "combobox": the roles the Rust clients (Windows, Linux) report.
+# Below this the verifier is sure the screen does not show the claimed result.
+CLEARLY_NOT_DONE = 0.1
 TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
 
 
@@ -922,6 +924,10 @@ class Brain:
         (client.state `ax_focus`), as an element dict; None here."""
         return None
 
+    def takes_text(self, el: dict) -> bool:
+        """Clicking this element puts keyboard focus into a text field."""
+        return el.get("role") in TEXT_ROLES
+
     def _note_focus_moved(self) -> None:
         """A line that may have moved keyboard focus just ran: older focus
         reports from the client no longer count."""
@@ -1022,7 +1028,7 @@ class Brain:
                 # A text field keeps focus once clicked; a button may open a
                 # dialog whose default button takes it.
                 el = a.get("element") if v == "el_press" else (targets[0] if targets else None)
-                self._focus = el if el and el.get("role") in TEXT_ROLES else None
+                self._focus = el if el and self.takes_text(el) else None
                 self._focus_from_client = False
             else:
                 self._focus = None
@@ -2817,6 +2823,11 @@ class Brain:
                     # 18.12.2026). Repeating a confirmed action is worse than
                     # an unverified done.
                     self._log("done_check", ok=True, reason=f"user-confirmed action ran; step_done p={p:.2f} not retried")
+                    if p < CLEARLY_NOT_DONE:
+                        # Not repeated, but not sold as a success either:
+                        # "Die Summe steht in A4" with three of four cells
+                        # wrong (Windive, 19.12.2026).
+                        summary = f"{summary} (Bitte nachsehen: Auf dem Bildschirm war das nicht zu erkennen.)"
                     result.status, result.summary = "done", summary
                     break
                 if p is not None and p < self.cfg.done_threshold:

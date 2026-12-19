@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9.14** | Öffnet Ordner beim Namen und legt eine genannte Datei nach Rückfrage mit vollem Pfad in den Papierkorb; jede Entf-Frage sagt, was markiert ist. Excel-Spalten kommen vollständig an, mit deutschen Formeln. Stopp-Knopf und Eingabefeld gehen auch während eines Auftrags, Getipptes korrigiert ihn. „Öffne diese Adresse und …“ klappt. |
 | **0.9.13** | Live findet Knöpfe unter dem Namen, der auf dem Bildschirm steht, auch im Steuern-Modus; vor dem Senden fragt es mit dem Namen des Knopfes und sendet nur einmal; die Rückfrage bleibt über allen Fenstern; Video anhalten und fortsetzen klappt |
 | **0.9.12** | Schnell holt sich das Gründlich-Modell dazu, wenn ein Auftrag hängt; Ordner nennen ihr Mailkonto; aus einem früheren Schritt kopierte Elementnummern werden abgefangen; ein bestätigtes Senden wird nie wegen einer zweifelnden Prüfung wiederholt |
 | **0.9.11** | Mail-Antworten: Windive findet den Mailtext im Antwortfenster und klickt hinein, wo Windows das Fokussieren verweigert; nach Klicks wartet es, bis der Bildschirm ruhig ist; Rechtsklick auf Ordner (z. B. Junk leeren) |

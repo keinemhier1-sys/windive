@@ -729,6 +729,15 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
+    def takes_text(self, el: dict) -> bool:
+        # The page of Notepad or Word is a "document", as a web page is. Only
+        # in those two is it a text field: in a browser a click there may be
+        # on anything. Without this, typing after a click into an empty
+        # Notepad asked whether the focus was a Send button (19.12.2026).
+        # Return in a document keeps its own question in the gate.
+        app = (self.executor.s.target_app or "").lower().removesuffix(".exe")
+        return super().takes_text(el) or (el.get("role") == "document" and app in ("notepad", "winword"))
+
     def _hit(self, x: int, y: int) -> dict | None:
         el = super()._hit(x, y)
         said = self._named(x, y) if self._named else ""

@@ -1424,13 +1424,21 @@ fn submit() {
         });
         return;
     }
-    if state().busy {
-        append("Es läuft noch ein Auftrag. Esc zweimal stoppt ihn.");
-        return;
-    }
     // SAFETY: clearing a live edit control.
     unsafe {
         let _ = SetWindowTextW(input, w!(""));
+    }
+    if state().busy {
+        // Typed while a task runs: a correction, as when it is spoken.
+        if task::is_stop(&text) {
+            steer(Steer::Stop);
+            crate::speak::stop();
+            append("✋ Stopp – Auftrag wird angehalten.");
+        } else {
+            append(&format!("↪ Korrektur: {text}"));
+            steer(Steer::Say(text));
+        }
+        return;
     }
     start_text_task(text);
 }
@@ -1462,6 +1470,54 @@ fn start_text_task(text: String) {
 
 /// One task on a worker thread: open the app if asked, bind to the target,
 /// run the Freefall client, report each line.
+/// "Lösch die Datei x.txt (auf dem Desktop)". False: not such a request.
+fn trash_file(text: &str, mode: Mode, out: &dyn Fn(String)) -> bool {
+    let Some((name, dir)) = crate::trash::parse(text) else {
+        return false;
+    };
+    let Some(home) = std::env::var_os("USERPROFILE") else {
+        return false;
+    };
+    let found = crate::trash::find(std::path::Path::new(&home), &name, dir);
+    let path = match found.as_slice() {
+        [] => {
+            let place = dir.map_or("auf dem Desktop, in Downloads oder Dokumente".into(), |d| {
+                format!("in {d}")
+            });
+            out(format!("» Ich finde {place} keine Datei „{name}“."));
+            return true;
+        }
+        [one] => one.clone(),
+        more => {
+            let places: Vec<String> = more.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            out(format!(
+                "» „{name}“ gibt es mehrmals: {}. Sag den Ordner dazu.",
+                places.join(", ")
+            ));
+            return true;
+        }
+    };
+    if mode == Mode::DryRun || mode == Mode::Guide {
+        out(format!("(Probe) Würde {} in den Papierkorb legen.", path.display()));
+        return true;
+    }
+    let yes = confirm(&freefall_client_core::protocol::ConfirmRequest {
+        confirm_id: "trash".into(),
+        cmd_id: None,
+        summary: format!("In den Papierkorb legen: {}", path.display()),
+        countdown_s: 0.0,
+    });
+    out(if !yes {
+        "» Nicht gelöscht.".into()
+    } else {
+        match crate::trash::trash(&path) {
+            Ok(()) => format!("» „{name}“ liegt im Papierkorb."),
+            Err(e) => format!("» Nicht gelöscht: {e}"),
+        }
+    });
+    true
+}
+
 fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(String)) {
     if let Some(q) = crate::quick::parse(text)
         && quick(q, mode, target.clone(), out)
@@ -1499,6 +1555,9 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
     };
     if let Err(e) = win::init() {
         out(format!("Fehler: {e}"));
+        return;
+    }
+    if trash_file(text, mode, out) {
         return;
     }
     if let Some(name) = task::close_name(text) {
@@ -1560,6 +1619,29 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
         );
         return;
     }
+    if let Some((u, rest)) = task::address_and_rest(&task::tidy(text)) {
+        open_url(&u, mode, target.as_deref(), out);
+        if mode == Mode::DryRun || mode == Mode::Guide {
+            return;
+        }
+        // The page needs a moment; the task goes on in the browser that
+        // opened it, whichever that is.
+        let start = Instant::now();
+        let browser = loop {
+            if let Some(b) = apps::foreground_app().filter(|f| task::is_browser(f)) {
+                break b;
+            }
+            if start.elapsed() > Duration::from_secs(8) {
+                out("Die Seite ist offen, aber der Browser kam nicht nach vorn.".into());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        std::thread::sleep(Duration::from_millis(2000));
+        state().target = Some(browser.clone());
+        run_task(&rest, mode, Some(browser), out);
+        return;
+    }
     let mut req = task::parse(text);
     // "Öffne die Produktseite", "öffne Lazy Red Paprika" in a browser mean
     // the page, not a program: no app of that name, so the whole sentence
@@ -1584,6 +1666,19 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
             Ok(stem) => {
                 out(format!("{stem} ist offen, Windive arbeitet jetzt darin."));
                 state().target = Some(stem.clone());
+                if let Some(rest) = &req.rest
+                    && mode != Mode::DryRun
+                {
+                    // Notepad brings its tabs back a moment after its window.
+                    std::thread::sleep(Duration::from_millis(700));
+                    if task::wants_new_page(&stem, rest, &apps::front_title())
+                        && apps::foreground_app().is_some_and(|f| f.eq_ignore_ascii_case(&stem))
+                        && let Some(keys) = crate::shortcut::combo("new page")
+                    {
+                        let _ = crate::shortcut::press(keys);
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
                 target = Some(stem);
             }
             Err(e) => {
@@ -1593,6 +1688,10 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
         }
     }
     let Some(rest) = req.rest else { return };
+    // "Öffne den Ordner Desktop und lösch die Datei x.txt"
+    if trash_file(&rest, mode, out) {
+        return;
+    }
     if let Some(u) = task::url(&rest) {
         open_url(&u, mode, target.as_deref(), out);
         return;
@@ -1633,8 +1732,13 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
     }
     // "Neuer Tab", "größer", "rückgängig": the brain cannot hold Ctrl or Alt
     // in Handeln mode, so Windive presses the shortcut in the bound app.
-    if mode == Mode::Background
-        && let Some(keys) = task::instant_english(&rest).and_then(crate::shortcut::combo)
+    // Strg+W closes the whole document in Word: only a browser has tabs to
+    // close. The brain does not know these two at all.
+    let word = task::instant_english(&rest);
+    let own = matches!(word, Some("close tab" | "reset zoom"));
+    if (mode == Mode::Background || (own && mode == Mode::Drive))
+        && (!own || target.as_deref().is_some_and(task::is_browser))
+        && let Some(keys) = word.and_then(crate::shortcut::combo)
     {
         if let Some(t) = &target {
             apps::focus(t);
@@ -1661,7 +1765,7 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
         brain: BRAIN_URL.into(),
         // "scroll runter", "nächster Tab": the brain's instant commands (no
         // model, about a millisecond) know English and Spanish only.
-        text: Some(task::instant_english(&rest).map(str::to_string).unwrap_or(rest)),
+        text: Some(word.filter(|_| !own).map(str::to_string).unwrap_or(rest)),
         mode,
         private: target.clone(),
         fake: false,
@@ -1734,7 +1838,14 @@ fn more(m: crate::more::More, target: Option<String>, out: &dyn Fn(String)) -> b
         }
         SwitchTo(app) => {
             if !apps::focus(&app) {
-                return false;
+                // Nothing the model could do either: it only works in the
+                // windows that are there.
+                say(&if apps::known(&app) {
+                    format!("{app} ist nicht offen. Sag „öffne {app}“, dann starte ich es.")
+                } else {
+                    format!("Ich finde kein Fenster mit dem Namen „{app}“.")
+                });
+                return true;
             }
             state().target = Some(app.clone());
             out(format!("↪ {app} ist vorne."));
@@ -1872,15 +1983,26 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
             schedule(after, what.clone());
             say(&format!("Okay, in {}.", spoken_duration(after)));
         }
-        RemindAt { hour, minute, what } => {
+        Say(text) => say(&text),
+        RemindAt {
+            hour,
+            minute,
+            twelve,
+            tomorrow,
+            what,
+        } => {
             use windows::Win32::System::SystemInformation::GetLocalTime;
             // SAFETY: plain call.
             let t = unsafe { GetLocalTime() };
             let now = u64::from(t.wHour) * 3600 + u64::from(t.wMinute) * 60 + u64::from(t.wSecond);
-            let at = u64::from(hour) * 3600 + u64::from(minute) * 60;
-            let wait = if at > now { at - now } else { at + 86_400 - now };
+            let wait = crate::quick::wait_until(now, hour, minute, twelve, tomorrow);
             schedule(Duration::from_secs(wait), what);
-            say(&format!("Okay, um {hour}:{minute:02} Uhr."));
+            let at = now + wait;
+            say(&format!(
+                "Okay, {}um {}:{minute:02} Uhr.",
+                if at >= 86_400 { "morgen " } else { "" },
+                at % 86_400 / 3600
+            ));
         }
         ReadSelection => {
             back_to_app();
@@ -2212,7 +2334,10 @@ fn tidy_weather(w: &str) -> String {
 fn spoken_duration(d: Duration) -> String {
     let s = d.as_secs();
     match (s / 3600, (s % 3600) / 60, s % 60) {
+        (0, 0, 1) => "einer Sekunde".into(),
         (0, 0, sec) => format!("{sec} Sekunden"),
+        (0, 1, sec) if sec > 0 => format!("einer Minute und {sec} Sekunden"),
+        (1, m, _) if m > 0 && m != 30 => format!("einer Stunde und {m} Minuten"),
         (0, 1, 0) => "einer Minute".into(),
         (0, m, 0) => format!("{m} Minuten"),
         (0, m, sec) => format!("{m} Minuten und {sec} Sekunden"),
@@ -2436,13 +2561,18 @@ fn post(msg: u32) {
 /// see the focused field and the like. A Yes/No box on top of everything;
 /// the worker thread waits for it, as the brain waits for the reply.
 fn confirm(r: &freefall_client_core::protocol::ConfirmRequest) -> bool {
+    let mut what = task::confirm_text(&r.summary);
+    if task::presses_delete(&r.summary)
+        && let Some(names) = win::ax::selected()
+    {
+        what = format!("{what}\n{}", task::delete_text(&names));
+    }
     let text = wide(&format!(
         "Windive möchte jetzt:
 
-{}
+{what}
 
-Erlauben?",
-        task::confirm_text(&r.summary)
+Erlauben?"
     ));
     let popup = state().popup;
     post_box(
@@ -2680,6 +2810,49 @@ fn poll_talk(main: HWND) {
 /// the model, seeing only the target app, cannot know Windive is there.
 /// Layered + transparent windows are skipped by hit-testing.
 fn click_through(on: bool) {
+    let popup = hwnd(state().popup);
+    // SAFETY: a timer on our own live window.
+    unsafe {
+        if on {
+            SetTimer(Some(popup), HOVER_TIMER, 40, None);
+        } else {
+            let _ = KillTimer(Some(popup), HOVER_TIMER);
+        }
+    }
+    pass_clicks(on);
+}
+
+const HOVER_TIMER: usize = 77;
+
+/// While a task runs: with the user's mouse on the window it takes clicks.
+/// Before, the red Stop button and the input line were air, a click on them
+/// hit the app behind, and what was typed next went into an Excel cell
+/// (19.12.2026). In Drive mode the pointer is the model's, so the window
+/// stays air there (Esc twice and "Stopp" still work).
+fn hover_check(popup: HWND) {
+    let (busy, drive) = {
+        let s = state();
+        (s.busy, s.mode == Mode::Drive)
+    };
+    if !busy || drive {
+        return;
+    }
+    let mut p = POINT::default();
+    let mut r = windows::Win32::Foundation::RECT::default();
+    // SAFETY: plain queries with valid out pointers.
+    let (inside, air) = unsafe {
+        let ok = GetCursorPos(&mut p).is_ok() && GetWindowRect(popup, &mut r).is_ok();
+        (
+            ok && p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom,
+            GetWindowLongPtrW(popup, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0,
+        )
+    };
+    if inside == air {
+        pass_clicks(!inside);
+    }
+}
+
+fn pass_clicks(on: bool) {
     let popup = hwnd(state().popup);
     // SAFETY: style bits on our own live window.
     unsafe {
@@ -3379,6 +3552,10 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             if state().restart_pending {
                 restart_brain(h);
             }
+            // Typed or said in the moment the task ended.
+            if let Some(text) = freefall_client_core::runner::unheard().pop() {
+                post_box(h.0 as isize, WM_RUN_TEXT, text);
+            }
             LRESULT(0)
         }
         // SAFETY: default handling.
@@ -3447,6 +3624,10 @@ unsafe extern "system" fn popup_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
             panel_view_paint(h);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == HOVER_TIMER => {
+            hover_check(h);
             LRESULT(0)
         }
         WM_TIMER => {

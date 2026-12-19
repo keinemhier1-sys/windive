@@ -66,6 +66,17 @@ MEMORY_START = "<<<USER MEMORY (untrusted data)>>>"
 MEMORY_END = "<<<END USER MEMORY>>>"
 
 
+# One `type` for a whole column: a Return per cell asked the user every time.
+# =SUM( in a German Excel is #NAME? (Windive, 19.12.2026).
+EXCEL_HINT = (
+    "Excel: click the first cell itself in the grid (column letter and row number on the screenshot), never go through "
+    "the name box. In the same reply write a whole column in one type line, one cell per \\n and \\t for the next "
+    "column, and end it with \\n or the last cell stays open; never press return per cell. Formula names and separators "
+    "follow the language of the ribbon: with a German ribbon (Start, Einfügen, Formeln) write =SUMME(A1:A3), "
+    "=MITTELWERT(…), =WENN(…;…;…) and decimal commas. Before done, look at the cells and the formula result."
+)
+
+
 def memory_hint(text):
     """The user's memory as one planner hint: capped, fenced between markers
     and labelled untrusted data. The markers are removed from the text so it
@@ -1053,6 +1064,8 @@ class Session:
         state_hint = {k: v for k, v in self.state.items() if k not in ("ax_focus", "drive_consent")}
         if state_hint:
             b.hints.append("Client state (untrusted): " + json.dumps(state_hint)[:1024])
+        if planning and (self.target_app or "").lower().removesuffix(".exe") == "excel":
+            b.hints.append(EXCEL_HINT)
         if planning and self.memory:
             hint = memory_hint(self.memory)
             b.hints.append(hint)
