@@ -57,6 +57,17 @@ def instantiate(module: Any, suffix: str, rest: str, config: Config, **extra: An
 
 def get_provider(spec: str, config: Config | None = None) -> Provider:
     config = config or Config()
+    planner = _with_fallback(spec, config)
+    stronger = os.environ.get("FREEFALL_STEPUP_PROVIDER", "").strip()
+    if stronger and stronger != spec and spec == config.provider:
+        # The planner only: see stepup.py.
+        from .stepup import StepUpProvider
+
+        return StepUpProvider(planner, lambda: _get_provider(stronger, config))
+    return planner
+
+
+def _with_fallback(spec: str, config: Config) -> Provider:
     fallback = os.environ.get("FREEFALL_FALLBACK_PROVIDER", "").strip()
     if fallback and fallback != spec and spec == config.provider:
         # The planner only (not the grounder or the decider): see fallback.py.

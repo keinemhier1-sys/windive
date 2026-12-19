@@ -284,6 +284,38 @@ def test_done_with_low_step_done_keeps_going_in_live_mode():
     assert result.status == "unverified" and "no turns left" in result.error
 
 
+def test_done_after_an_action_the_user_confirmed_is_not_retried():
+    # The reply window closes on Send, so the verifier doubts the done; a
+    # retry re-opened the reply and typed it again (18.12.2026).
+    scripts = ['type "send it"\ndone "sent"\n', 'type "send it"\n']
+    brain, provider, backend, _ = make(
+        scripts, decider=FakeDecider({"risk": 4, "step_done": 0.05}), dry_run=False, app_response_timeout_s=0.01
+    )
+    brain.gate.live = True
+
+    async def yes(cmd, verdict):
+        return True
+
+    brain.gate.confirm = yes
+    result = asyncio.run(brain.run("send the reply"))
+    assert result.status == "done" and result.summary == "sent"
+    assert len(provider.calls) == 1
+
+
+def test_a_stalled_task_steps_up_to_the_stronger_planner_and_the_next_starts_quick():
+    from freefall.providers.stepup import StepUpProvider
+
+    strong = FakeProvider(script=['done "found it"\n'], chunk=5)
+    brain, quick, backend, _ = make(["wait 10\n"] * 4, max_turns=6, verify_done=False)
+    brain.provider = StepUpProvider(quick, lambda: strong)
+    result = asyncio.run(brain.run("find it"))
+    assert result.status == "done" and result.summary == "found it"
+    assert len(quick.calls) == 4 and len(strong.calls) == 1
+    assert brain.provider.stepped_up
+    brain.provider.reset()  # what run() does first
+    assert brain.provider.current is quick
+
+
 def test_step_done_timeout_does_not_report_success_or_repeat_an_action():
     class TimeoutDecider(FakeDecider):
         async def decide(self, questions, **kwargs):

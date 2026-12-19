@@ -154,6 +154,34 @@ def test_prompt_lists_elements_in_the_models_space():
     assert 'statictext "result-label" = "No search yet"' in t.state_text()
 
 
+def test_a_folder_row_names_the_account_it_is_under():
+    inbox = dict(n=5, role="row", title="Inbox", under="b@example.org", x=4, y=80, w=60, h=10)
+    assert table(inbox).lines()[0] == '#5 row "Inbox" (under "b@example.org") @34,85'
+
+
+def test_a_task_that_names_an_account_gets_a_hint_to_its_folders():
+    from freefall.brain.loop import account_hint
+
+    t = table(
+        dict(n=7, role="row", title="Inbox", under="a@example.org", x=4, y=20, w=60, h=10),
+        dict(n=9, role="row", title="Inbox", under="b@example.org", x=4, y=50, w=60, h=10),
+    )
+    (hint,) = account_hint("Open the newest mail in the inbox of B@example.org", t)
+    assert '"b@example.org"' in hint and "(first #9)" in hint
+    assert account_hint("Open the newest mail", t) == [] and account_hint("x b@example.org", None) == []
+
+
+def test_an_id_that_ran_last_turn_on_another_element_is_not_pressed():
+    from test_brain import make
+
+    brain, *_ = make('done "x"\n')
+    brain._ids_last_turn = {2: 'button "Search"'}
+    moved = parse_line("press #2", elements=table(dict(SEND, n=2)))
+    assert brain._id_moved(moved) == (2, 'button "Search"', 'button "Send"')
+    assert brain._id_moved(parse_line("press #2", elements=table(SEARCH))) is None  # the same element again
+    assert brain._id_moved(parse_line("press #3", elements=table(SEND))) is None  # a number not used last turn
+
+
 def test_store_waits_for_a_table_of_the_frame():
     async def run():
         s = ElementStore()

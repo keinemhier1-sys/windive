@@ -39,6 +39,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_describe,
+    element_text,
     element_role,
     parse_line,
     quote,
@@ -374,6 +375,30 @@ class CommandSink(Protocol):
 
     async def execute(self, cmd: Command, frame: Frame | None) -> ExecResult: ...
     def release_all(self) -> list[OSEvent]: ...
+
+
+def account_hint(task: str, table) -> list[str]:
+    """A turn hint when the task names an account whose folders the table
+    lists (`under` it). The rule in the prompt was not enough: Schnell read
+    "im Posteingang von <account address>" as the sender and opened a mail from
+    that address in another account, twice (19.12.2026)."""
+    if not table:
+        return []
+    low = task.lower()
+    out = []
+    for under in dict.fromkeys(el["under"] for el in table.elements.values() if el.get("under")):
+        if under.lower() in low:
+            n = next(
+                (n for n, el in table.elements.items() if el.get("under") == under and el.get("role") == "row"),
+                None,
+            )
+            first = f" (first #{n})" if n is not None else ""
+            out.append(
+                f'The task names the account {quote(under[:80])}: its folders are the rows marked '
+                f'(under {quote(under[:80])}){first}. Open its folder first; a mail from that address in '
+                "another account's list is not in it."
+            )
+    return out
 
 
 class Brain:
@@ -721,7 +746,7 @@ class Brain:
         if not self.cfg.guide:
             # Background: never a `done` from a turn whose plan could not run.
             if self._refused_turn:
-                self.confirmed.append(f"{cmd.as_written} (skipped: an earlier line was refused)")
+                self.confirmed.append(f"{self._said(cmd)} (skipped: an earlier line was refused)")
             else:
                 self._refused_turn = True
                 if (why := self._type_too_long(cmd)) is not None:
@@ -733,7 +758,7 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 if self.cfg.private_drive:
-                    self.confirmed.append(f"{cmd.as_written} (refused: private mode)")
+                    self.confirmed.append(f"{self._said(cmd)} (refused: private mode)")
                     if resolve_platform(self.cfg.platform) == "macos":
                         why = (
                             "in Private mode keys go only to the shared app, so system shortcuts (app search, "
@@ -749,7 +774,7 @@ class Brain:
                     self._log("private_refused", line=cmd.raw)
                     self._finish_timing(timing)
                     return
-                self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
+                self.confirmed.append(f"{self._said(cmd)} (refused: background mode)")
                 can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
                 how = (
                     'To launch or switch to an app write open "App Name".'
@@ -764,7 +789,7 @@ class Brain:
                 self._log("background_refused", line=cmd.raw)
             self._finish_timing(timing)
             return
-        self.confirmed.append(f"{cmd.as_written} (refused: guide mode never acts)")
+        self.confirmed.append(f"{self._said(cmd)} (refused: guide mode never acts)")
         self.feedback.append(
             f"{cmd.as_written} refused: Guide mode never acts. Show it with point, circle or arrow "
             "and let the user do it."
@@ -787,7 +812,7 @@ class Brain:
         timing.dispatched_t = self.clock.now()
         timing.extra["verdict"] = "deny"
         timing.extra["soft"] = True
-        self.confirmed.append(f"{cmd.as_written} (not drawn: {why})")
+        self.confirmed.append(f"{self._said(cmd)} (not drawn: {why})")
         self.feedback.append(f"{cmd.as_written} not drawn: {why}")
         self.print(f"  NOT DRAWN {cmd.raw}: {why}")
         self._log("draw_refused", line=cmd.raw, reason=why)
@@ -816,7 +841,7 @@ class Brain:
         timing.extra["verdict"] = "deny"
         timing.extra["soft"] = True
         timing.extra["stroke_limit"] = True
-        self.confirmed.append(f"{cmd.as_written} (skipped: {why})")
+        self.confirmed.append(f"{self._said(cmd)} (skipped: {why})")
         if first:
             self.feedback.append(
                 f"{cmd.as_written} and the rest of that turn were skipped: {why}. One turn draws at most "
@@ -1142,7 +1167,7 @@ class Brain:
         if cmd.verb == "hold" and cmd.args.get("key") == "mouse":
             self._planned_held.discard("mouse")  # the button never went down
         self._not_run(cmd)
-        self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
+        self.confirmed.append(f"{self._said(cmd)} (skipped: interrupted)")
         self.print(f"  SKIPPED {cmd.raw}: stopped before it was sent")
         self._log("stop_skipped", line=cmd.raw)
         self._finish_timing(timing)
@@ -1362,7 +1387,7 @@ class Brain:
         for `assessment`; a fast line checked again gets the same keywords."""
         if self._stopping():
             self._not_run(cmd)
-            self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
+            self.confirmed.append(f"{self._said(cmd)} (skipped: interrupted)")
             if assessment is not None:
                 assessment.cancel()
             return
@@ -1402,7 +1427,7 @@ class Brain:
             timing.dispatched_t = self.clock.now()
             timing.extra["verdict"] = "deny"
             timing.extra["offer_skipped"] = True
-            self.confirmed.append(f"{cmd.as_written} (skipped: an offer panel is open)")
+            self.confirmed.append(f"{self._said(cmd)} (skipped: an offer panel is open)")
             self.feedback.append(
                 f"{cmd.as_written} did not run: an offer panel covers the page, and the task did not ask for "
                 f"protection or a warranty. Press #{i} ({name!r}) to close it."
@@ -1413,6 +1438,25 @@ class Brain:
         if (el := command_element(cmd)) and element_name(el):
             # For _presses_behind_offer: what this run has pressed.
             self.__dict__.setdefault("_pressed_names", set()).add(element_name(el))
+        if (moved := self._id_moved(cmd)) is not None:
+            n, was, now = moved
+            self._not_run(cmd)
+            if assessment is not None:
+                assessment.cancel()
+            await self.gate.finalize(cmd, Verdict("deny", "element id from the last turn"))
+            timing.dispatched_t = self.clock.now()
+            timing.extra["verdict"] = "deny"
+            timing.extra["repeat_skipped"] = True
+            self.confirmed.append(f"{self._said(cmd)} (skipped: #{n} was {was} last turn)")
+            self.feedback.append(
+                f"{cmd.as_written} did not run: #{n} was {was} last turn and is {now} now. The ids are "
+                f"numbered anew every turn. Find the element you want by its name in this turn's list; if it "
+                f"really is {now}, write the line again."
+            )
+            self.print(f"  SKIPPED {cmd.raw}: #{n} was {was} last turn")
+            self._log("id_moved", line=cmd.raw)
+            self._finish_timing(timing)
+            return
         if cmd.verb in ("click", "double") and self._clicks_again_after_change(cmd):
             self._not_run(cmd)
             if assessment is not None:
@@ -1423,7 +1467,7 @@ class Brain:
             timing.extra["repeat_skipped"] = True
             # Not a repeat_blocked entry: that ends the run as stuck at the end
             # of this turn, before the model reads the feedback below.
-            self.confirmed.append(f"{cmd.as_written} (skipped: it already ran last turn and changed the screen)")
+            self.confirmed.append(f"{self._said(cmd)} (skipped: it already ran last turn and changed the screen)")
             self.feedback.append(
                 f"{cmd.as_written} already ran last turn and the screen changed after it, so it worked: the "
                 "same spot now shows something else (on a new page, often a picture). Look at the address bar, "
@@ -1443,7 +1487,7 @@ class Brain:
             timing.extra["verdict"] = "deny"
             timing.extra["repeat_skipped"] = True
             self._repeat_blocked.append("type [redacted]" if cmd.verb in ("type", "el_type") else cmd.as_written)
-            self.confirmed.append(f"{cmd.as_written} (skipped: the same action already ran in the last two turns)")
+            self.confirmed.append(f"{self._said(cmd)} (skipped: the same action already ran in the last two turns)")
             self.print(f"  SKIPPED {cmd.raw}: repeated")
             self._log("repeat_skipped", line=cmd.raw)
             self._finish_timing(timing)
@@ -1508,7 +1552,7 @@ class Brain:
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)
             timing.dispatched_t = self.clock.now()
-            self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
+            self.confirmed.append(f"{self._said(cmd)} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._finish_timing(timing)
             lets_go = cmd.verb == "release" and (
@@ -1588,6 +1632,10 @@ class Brain:
             self._last_dispatch_client_t = res.posted_client_t
             if res.error is None:
                 self._run_acted = True
+                if (n := cmd.args.get("el")) is not None and (what := element_text(cmd)):
+                    self.__dict__.setdefault("_ids_this_turn", {})[n] = what
+                if verdict.reason.endswith("(confirmed by user)"):
+                    self._user_confirmed_ran = True
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
@@ -1596,7 +1644,7 @@ class Brain:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
-        self.confirmed.append(f"{cmd.as_written} ({status})")
+        self.confirmed.append(f"{self._said(cmd)} ({status})")
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
@@ -1878,7 +1926,7 @@ class Brain:
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
             transcript=self.transcript,
             cursor_px=cursor_px,
-            hints=self.hints,
+            hints=self.hints + account_hint(self.task, table),
             dry_run=self.cfg.dry_run,
             space=self.space,
             elements=table.lines(self.space) if table else None,
@@ -2170,6 +2218,47 @@ class Brain:
             and getattr(self, "_prev_moved", False)
             and cmd.as_written in getattr(self, "_prev_clicks", ())
         )
+
+    STEP_UP_AFTER = 4  # turns without a result before a stronger planner takes over
+
+    def _maybe_step_up(self, turn: int) -> None:
+        """Hand the rest of this task to the stronger planner when the quick
+        one stalls: four turns without a result, or a turn that repeated the
+        last one (providers/stepup.py)."""
+        step_up = getattr(self.provider, "step_up", None)
+        if not callable(step_up) or getattr(self.provider, "stepped_up", True):
+            return
+        why = (
+            "repeated itself" if self._repeat_streak >= 1
+            else f"{turn - 1} turns without a result" if turn > self.STEP_UP_AFTER
+            else None
+        )
+        if why is None:
+            return
+        name = step_up()
+        if name:
+            self.print(f"stepping up to {name}: {why}")
+            self._log("step_up", provider=name, why=why, turn=turn)
+
+    def _id_moved(self, cmd: Command) -> tuple[int, str, str] | None:
+        """An element line whose #N ran last turn on another element: the
+        planner copied the number, not the element. Ids are numbered anew
+        every turn; Schnell pressed #77 for the inbox, then #77 again, which
+        had become an older mail, and opened that one (19.12.2026)."""
+        if cmd.verb not in MUTATING or (n := cmd.args.get("el")) is None:
+            return None
+        was = getattr(self, "_ids_last_turn", {}).get(n)
+        now = element_text(cmd)
+        return (n, was, now) if was and now and was != now else None
+
+    def _said(self, cmd: Command) -> str:
+        """A line as the model wrote it, for "Confirmed commands": an element
+        command also names its element, `press #58 [button "Antworten"]`.
+        Ids are numbered anew every turn; a bare `press #58` read back a turn
+        later pointed the planner at whatever #58 had become ("Öffnen", then
+        "Schriftgrad", 18.12.2026), and it pressed that."""
+        what = element_text(cmd)
+        return f"{cmd.as_written} [{what}]" if what else cmd.as_written
 
     def _repeats(self, cmd: Command) -> bool:
         """Record an action line; True when it should not run: the last two
@@ -2486,6 +2575,11 @@ class Brain:
         including a cancel (user stop, session closed) or an unexpected error.
         A run that acts holds the acting lock (safety/acting.py) throughout."""
         self._pressed_names: set[str] = set()
+        if callable(reset := getattr(self.provider, "reset", None)):
+            reset()  # every task starts on the quick model (providers/stepup.py)
+        self._user_confirmed_ran = False  # a line the user said yes to ran (a send, a delete)
+        self._ids_last_turn: dict[int, str] = {}  # #N -> what it was, for lines that ran last turn
+        self._ids_this_turn: dict[int, str] = {}
         self._offer = None
         self._run_acted = False
         self._said_at_start = len(self.said)
@@ -2551,6 +2645,8 @@ class Brain:
                 self.print(f"stopped: {result.error}")
                 break
             turn += 1
+            self._ids_last_turn, self._ids_this_turn = self._ids_this_turn, {}
+            self._maybe_step_up(turn)
             early = None
             if (
                 self._turn_mutated
@@ -2705,6 +2801,17 @@ class Brain:
                     # an answer, so the verifier refused it twelve times in a
                     # row and the run took 35 s (Windive, 18.12.2026).
                     self._log("done_check", ok=True, reason="answer only: nothing acted, nothing to verify")
+                    result.status, result.summary = "done", summary
+                    break
+                if p is not None and p < self.cfg.done_threshold and self._user_confirmed_ran and not self.cfg.dry_run:
+                    # The user confirmed an action this run (a send, a
+                    # delete) and the planner says done. Its effect is often
+                    # gone from the screen (the reply window closes), so the
+                    # verifier doubts it; a retry then re-opened the reply and
+                    # typed it again, a step from sending it twice (Windive,
+                    # 18.12.2026). Repeating a confirmed action is worse than
+                    # an unverified done.
+                    self._log("done_check", ok=True, reason=f"user-confirmed action ran; step_done p={p:.2f} not retried")
                     result.status, result.summary = "done", summary
                     break
                 if p is not None and p < self.cfg.done_threshold:

@@ -31,7 +31,7 @@ PROMPT_VALUE_CHARS = 60
 # help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
 # element without a name of its own; dialog: the title and text of the dialog,
 # sheet or alert around it. The safety gate reads all three.
-TEXT_KEYS = ("title", "label", "placeholder", "id", "value", "help", "ancestor", "dialog")
+TEXT_KEYS = ("title", "label", "placeholder", "id", "value", "help", "ancestor", "dialog", "under")
 # layer: the open menu, popover, sheet or dialog an element sits in. The
 # client lists those elements first; the prompt marks them, so the model
 # targets what is on top instead of a control behind it with the same name.
@@ -125,6 +125,10 @@ class ElementTable:
                 line += " (disabled)"
             if el.get("layer"):
                 line += f" (in open {el['layer']})"
+            if el.get("under"):
+                # Which tree it is in: two accounts each list "Posteingang", and the
+                # planner chose the wrong account's mail twice (18.12.2026).
+                line += f" (under {quote(el['under'][:PROMPT_VALUE_CHARS])})"
             out.append(f"{line} @{cx},{cy}")
         return out
 

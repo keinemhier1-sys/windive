@@ -703,6 +703,7 @@ fn start_brain_after(main: HWND, stopped: bool) {
     let keys: Vec<(&'static str, String)> = if is_local { Vec::new() } else { keys.clone() };
     let (decider, decider_label) = if is_local { ("local", None) } else { task::decider(has) };
     let fallback = if is_local { None } else { task::fallback(&spec, has) };
+    let stepup = task::stepup(ai, is_local, &spec, has);
     let live = (ai == settings::Ai::Live).then(|| task::live_provider(has)).flatten();
     if ai == settings::Ai::Live && live.is_none() {
         note = Some("Live braucht einen Gemini- oder OpenAI-Schlüssel (Einrichtung …). Bis dahin: Schnell.".into());
@@ -742,6 +743,11 @@ fn start_brain_after(main: HWND, stopped: bool) {
                 // A busy planner (503/429) hands that turn to this one
                 // (src/freefall/providers/fallback.py).
                 cmd.env("FREEFALL_FALLBACK_PROVIDER", f);
+            }
+            if let Some(s) = stepup {
+                // A task the quick planner stalls on goes on with this one
+                // (src/freefall/providers/stepup.py).
+                cmd.env("FREEFALL_STEPUP_PROVIDER", s);
             }
             // One JSONL log per task in %APPDATA%/Windive/runs (local only):
             // without it, "stopped after 6 turns" could not be explained.

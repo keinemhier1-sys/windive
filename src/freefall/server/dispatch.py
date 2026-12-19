@@ -394,6 +394,10 @@ RECOVERY_HINTS = {
     "task inside the shared app, or tell the user with say what you need them to share.",
     "element_disabled": "that element is disabled right now. Look at the screenshot for what must happen first.",
     "off_target_element": "that element is not in the app you are working in. Use the elements listed this turn.",
+    # A stray "click 1,1" ahead of the right line ended the whole task
+    # (Windive, 19.12.2026): one wrong point is worth a retry.
+    "off_target_window": "that point is outside the app's windows, so nothing was clicked. Click inside the app "
+    "you are working in, preferably with press #N or the @X,Y of a line in this turn's list.",
     # Windows background input posts window messages and cannot hold Ctrl,
     # Alt, Shift or Win; the task stopped at "select all" (Windive).
     "modifier_shortcut": "this computer cannot press shortcuts with Ctrl, Alt, Shift or Win in this mode. "

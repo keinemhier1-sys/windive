@@ -34,6 +34,7 @@ pub const TEXT_KEYS: &[&str] = &[
     "help",
     "ancestor",
     "dialog",
+    "under",
 ];
 /// The open menu, popover, sheet or dialog an element sits in.
 pub const LAYERS: &[&str] = &["menu", "popover", "sheet", "dialog"];
@@ -145,6 +146,11 @@ impl ElementTable {
                 && !layer.is_empty()
             {
                 line += &format!(" (in open {layer})");
+            }
+            if let Some(under) = el.get("under").and_then(Value::as_str)
+                && !under.is_empty()
+            {
+                line += &format!(" (under {})", quote(prefix(under, PROMPT_VALUE_CHARS)));
             }
             out.push(format!("{line} @{cx},{cy}"));
         }

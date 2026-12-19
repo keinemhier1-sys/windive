@@ -629,6 +629,21 @@ pub fn decider(has_key: impl Fn(&str) -> bool) -> (&'static str, Option<&'static
 
 /// The model that writes a turn when the planner's is busy (503/429):
 /// DeepSeek, when it is not the planner already.
+/// The stronger planner a stalled task steps up to: Gründlich's model, in
+/// Schnell and Live (Gründlich is there already; Lokal keeps everything on
+/// the PC).
+pub fn stepup(
+    ai: crate::settings::Ai,
+    local: bool,
+    planner: &str,
+    has_key: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    if local || ai == crate::settings::Ai::Thorough {
+        return None;
+    }
+    thorough_provider(has_key).map(|(spec, _)| spec).filter(|s| *s != planner)
+}
+
 pub fn fallback(planner: &str, has_key: impl Fn(&str) -> bool) -> Option<&'static str> {
     (has_key("DEEPSEEK_API_KEY") && !planner.starts_with("deepseek:")).then_some("deepseek:deepseek-flash")
 }
@@ -1285,6 +1300,14 @@ mod tests {
             Some("deepseek:deepseek-flash")
         );
         assert_eq!(fallback("deepseek:deepseek-flash", mine), None);
+        use crate::settings::Ai;
+        let quick = "openrouter:anthropic/claude-haiku-5.5";
+        let sonnet = "openrouter:anthropic/claude-sonnet-5.5";
+        assert_eq!(stepup(Ai::Fast, false, quick, mine), Some(sonnet));
+        assert_eq!(stepup(Ai::Live, false, quick, mine), Some(sonnet));
+        assert_eq!(stepup(Ai::Thorough, false, sonnet, mine), None);
+        assert_eq!(stepup(Ai::Local, true, "ollama:qwen2.5vl:7b", mine), None, "Lokal stays on the PC");
+        assert_eq!(stepup(Ai::Fast, false, "deepseek:deepseek-flash", |k| k == "DEEPSEEK_API_KEY"), None);
     }
 
     #[test]

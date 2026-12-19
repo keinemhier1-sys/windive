@@ -269,8 +269,8 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// 150 (`truncated` when more). Nodes of other processes, secure fields and
 /// their subtrees, and nodes whose centre is outside the frame are dropped.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
-    // (group, in a web document, node, dialog text)
-    type Found<'a> = Vec<(u8, bool, &'a AxNode, Option<String>)>;
+    // (group, in a web document, node, dialog text, outermost tree row)
+    type Found<'a> = Vec<(u8, bool, &'a AxNode, Option<String>, Option<&'a str>)>;
     let mut found: Found = Vec::new();
     /// `dialog`: the text of the innermost dialog `n` sits in. A dialog with
     /// no text keeps the one around it: the field is never dropped.
@@ -280,6 +280,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         frame: [u32; 2],
         in_doc: bool,
         dialog: Option<&str>,
+        under: Option<&'a str>,
         out: &mut Found<'a>,
     ) {
         if n.secure || n.owner != Some(binding) {
@@ -302,13 +303,17 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             None
         };
         if let (Some(g), true) = (group, inside) {
-            out.push((g, in_doc, n, dialog.map(str::to_string)));
+            out.push((g, in_doc, n, dialog.map(str::to_string), under));
         }
         let in_doc = in_doc || n.role == "document";
         let own = n.dialog.then(|| dialog_text(n, binding)).filter(|t| !t.is_empty());
         let inner = own.as_deref().or(dialog);
+        // A native tree: Outlook lists each account's folders under it, and
+        // every account has a "Posteingang". The outermost row names which
+        // one (web pages nest list items for layout only: left out).
+        let under = under.or_else(|| (n.role == "row" && !in_doc).then_some(n.title.as_deref()).flatten());
         for c in &n.children {
-            walk(c, binding, frame, in_doc, inner, out);
+            walk(c, binding, frame, in_doc, inner, under, out);
         }
     }
     // Windows come upper first (the Windows client reads them so), and the
@@ -318,11 +323,11 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     // into the subject line and sent like that (18.12.2026).
     let mut window_of: Vec<usize> = Vec::new();
     for (w, r) in roots.iter().enumerate() {
-        walk(r, binding, frame, false, None, &mut found);
+        walk(r, binding, frame, false, None, None, &mut found);
         window_of.resize(found.len(), w);
     }
     let mut found: Vec<(usize, _)> = window_of.into_iter().zip(found).collect();
-    found.sort_by_key(|(w, (g, _, n, _))| (*g, *w, n.rect[1], n.rect[0]));
+    found.sort_by_key(|(w, (g, _, n, _, _))| (*g, *w, n.rect[1], n.rect[0]));
     let mut found: Found = found.into_iter().map(|(_, f)| f).collect();
     // Over the budget, a web page's rows and cells go first: they frame
     // links and buttons that are listed anyway, and pressing them does
@@ -330,14 +335,14 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
     // pixel click on it ran without the gate knowing what it was.
     // (Native tables keep theirs: there the cells are the content.)
     if found.len() > MAX_ELEMENTS {
-        found.retain(|(_, in_doc, n, _)| !(*in_doc && matches!(n.role.as_str(), "row" | "cell")));
+        found.retain(|(_, in_doc, n, _, _)| !(*in_doc && matches!(n.role.as_str(), "row" | "cell")));
     }
     let truncated = found.len() > MAX_ELEMENTS;
     let table = found
         .into_iter()
         .take(MAX_ELEMENTS)
         .enumerate()
-        .map(|(i, (_, _, n, dialog))| AxElement {
+        .map(|(i, (_, _, n, dialog, under))| AxElement {
             n: Some(i as u32 + 1),
             role: n.role.clone(),
             title: n.title.clone(),
@@ -347,6 +352,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             value: n.value.clone(),
             enabled: (!n.enabled).then_some(false),
             dialog,
+            under: under.map(str::to_string),
             x: n.rect[0],
             y: n.rect[1],
             w: n.rect[2],
@@ -556,6 +562,35 @@ mod tests {
         let (table, truncated) = element_table(&[reply, main], APP, [400, 300]);
         assert!(truncated);
         assert_eq!(table[0].title.as_deref(), Some("Textkörper"));
+    }
+
+    #[test]
+    fn a_folder_names_the_account_it_sits_under() {
+        let mut folders = node("tree", "Mail folders", APP, [0, 0, 200, 300]);
+        for (i, account) in ["a@example.org", "b@example.org"].into_iter().enumerate() {
+            let y = i as i64 * 100;
+            let mut acc = node("row", account, APP, [0, y, 200, 20]);
+            let mut inbox = node("row", "Inbox: 3 unread", APP, [10, y + 30, 190, 20]);
+            inbox.children.push(node("row", "Projects", APP, [20, y + 60, 180, 20]));
+            acc.children.push(inbox);
+            folders.children.push(acc);
+        }
+        let (table, _) = element_table(&[folders], APP, [400, 400]);
+        let rows: Vec<_> = table
+            .iter()
+            .map(|e| (e.title.as_deref().unwrap(), e.under.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("a@example.org", None),
+                ("Inbox: 3 unread", Some("a@example.org")),
+                ("Projects", Some("a@example.org")),
+                ("b@example.org", None),
+                ("Inbox: 3 unread", Some("b@example.org")),
+                ("Projects", Some("b@example.org")),
+            ]
+        );
     }
 
     #[test]

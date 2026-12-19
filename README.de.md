@@ -155,6 +155,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.9.12** | Schnell holt sich das Gründlich-Modell dazu, wenn ein Auftrag hängt; Ordner nennen ihr Mailkonto; aus einem früheren Schritt kopierte Elementnummern werden abgefangen; ein bestätigtes Senden wird nie wegen einer zweifelnden Prüfung wiederholt |
 | **0.9.11** | Mail-Antworten: Windive findet den Mailtext im Antwortfenster und klickt hinein, wo Windows das Fokussieren verweigert; nach Klicks wartet es, bis der Bildschirm ruhig ist; Rechtsklick auf Ordner (z. B. Junk leeren) |
 | **0.9.10** | Die Sicherheitsprüfung kennt unter Windows jetzt das aktive Feld: Steht der Fokus auf Senden, nennt die Rückfrage den Knopf; vor dem Löschen prüft Windive den Namen der Mail |
 | **0.9.9** | Behebt einen Hänger, bei dem Windive nach einer Anfrage nicht mehr reagierte; Live schreibt Mails ins klassische Outlook und fragt vor dem Senden; die Spracherkennung gibt nach 40 s auf; ein aufgebrauchtes Gemini-Kontingent wird klar gesagt; mit Kopfhörern kannst du Live ins Wort fallen |
