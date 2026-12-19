@@ -1519,6 +1519,7 @@ fn trash_file(text: &str, mode: Mode, out: &dyn Fn(String)) -> bool {
 }
 
 fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(String)) {
+    let text = &task::chrome_not_chrom(text);
     if let Some(q) = crate::quick::parse(text)
         && quick(q, mode, target.clone(), out)
     {
@@ -1595,16 +1596,10 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
     if settings::memory_on()
         && let Some(b) = crate::memory::preferred_browser()
         && target.as_deref() != Some(b)
-        && (target.is_none() || target.as_deref().is_some_and(task::is_browser))
-        && task::url(&task::tidy(text)).is_some()
+        && task::visit(&task::tidy(text)).is_some()
     {
         state().target = Some(b.to_string());
         target = Some(b.to_string());
-    }
-    // A bare web address needs no model: open it in the browser.
-    if let Some(u) = task::url(&task::tidy(text)) {
-        open_url(&u, mode, target.as_deref(), out);
-        return;
     }
     // "gehe zu amazon.de und suche nach LG TV": the search on that site
     // (went to the model, which typed the address into a field, 17.12.2026).
@@ -1619,27 +1614,34 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
         );
         return;
     }
-    if let Some((u, rest)) = task::address_and_rest(&task::tidy(text)) {
-        open_url(&u, mode, target.as_deref(), out);
+    // A web address needs no model: open it in the browser. What is to be
+    // done there goes on in that browser, whatever was in front before.
+    if let Some(v) = task::visit(&task::tidy(text)) {
+        if let Some(b) = v.browser {
+            target = Some(b.to_string());
+        }
+        open_url(&v.url, mode, target.as_deref(), out);
         if mode == Mode::DryRun || mode == Mode::Guide {
             return;
         }
-        // The page needs a moment; the task goes on in the browser that
-        // opened it, whichever that is.
         let start = Instant::now();
         let browser = loop {
             if let Some(b) = apps::foreground_app().filter(|f| task::is_browser(f)) {
                 break b;
             }
             if start.elapsed() > Duration::from_secs(8) {
-                out("Die Seite ist offen, aber der Browser kam nicht nach vorn.".into());
+                if v.rest.is_some() {
+                    out("Die Seite ist offen, aber der Browser kam nicht nach vorn.".into());
+                }
                 return;
             }
             std::thread::sleep(Duration::from_millis(200));
         };
-        std::thread::sleep(Duration::from_millis(2000));
         state().target = Some(browser.clone());
-        run_task(&rest, mode, Some(browser), out);
+        if let Some(rest) = v.rest {
+            std::thread::sleep(Duration::from_millis(2000));
+            run_task(&rest, mode, Some(browser), out);
+        }
         return;
     }
     let mut req = task::parse(text);

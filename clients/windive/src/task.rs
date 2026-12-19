@@ -433,19 +433,105 @@ pub fn go_and_search(text: &str) -> Option<(String, String)> {
     None
 }
 
-/// "Öffne de.wikipedia.org/wiki/Bremen und scroll bis Geschichte": the
-/// address and what to do there. It looked for a program of that name
-/// (19.12.2026).
-pub fn address_and_rest(text: &str) -> Option<(String, String)> {
+/// A request that names an address to open: where, in which browser when
+/// one is said, and what to do there.
+#[derive(Debug, PartialEq)]
+pub struct Visit {
+    pub url: String,
+    pub browser: Option<&'static str>,
+    pub rest: Option<String>,
+}
+
+/// "Öffne de.wikipedia.org/wiki/Bremen und scroll bis Geschichte" looked for
+/// a program of that name. "httpbin.org/forms/post öffnen: füll …" and the
+/// spoken "Öffne httpbin.org slash forms slash post in Chrom" went to the
+/// model, which was bound to the Claude app and cannot leave it
+/// (both 19.12.2026).
+pub fn visit(text: &str) -> Option<Visit> {
+    const BROWSERS: [(&str, &str); 8] = [
+        ("google chrome", "chrome"),
+        ("chrome", "chrome"),
+        ("chrom", "chrome"),
+        ("microsoft edge", "msedge"),
+        ("edge", "msedge"),
+        ("firefox", "firefox"),
+        ("opera", "opera"),
+        ("brave", "brave"),
+    ];
     let lower = text.to_lowercase();
-    [", und dann ", ", dann ", ", ", " und dann ", " und "]
+    if lower.len() != text.len() {
+        return None;
+    }
+    let cut = [": ", ", und dann ", ", dann ", ", ", " und dann ", " und "]
         .iter()
         .filter_map(|sep| lower.find(sep).map(|i| (i, sep.len())))
-        .min_by_key(|(i, len)| (*i, std::cmp::Reverse(*len)))
-        .and_then(|(i, len)| {
-            let rest = text.get(i + len..)?.trim();
-            Some((url(text.get(..i)?)?, (!rest.is_empty()).then(|| rest.to_string())?))
-        })
+        .min_by_key(|(i, len)| (*i, std::cmp::Reverse(*len)));
+    let (head, rest) = match cut {
+        Some((i, len)) => (text.get(..i)?, text.get(i + len..)?),
+        None => (text, ""),
+    };
+    let mut head = head.trim().trim_end_matches(['.', '!', ':']).trim().to_string();
+    for (said, sign) in [
+        ("slash", "/"),
+        ("Slash", "/"),
+        ("Schrägstrich", "/"),
+        ("schrägstrich", "/"),
+    ] {
+        head = head.replace(&format!(" {said} "), sign);
+    }
+    let ends = |h: &str, tail: &str| h.to_lowercase().ends_with(tail) && h.is_char_boundary(h.len() - tail.len());
+    // "… öffnen", "… aufrufen": the verb comes last.
+    let mut verb_last = false;
+    for verb in [" öffnen", " aufrufen", " aufmachen"] {
+        if ends(&head, verb) {
+            head.truncate(head.len() - verb.len());
+            verb_last = true;
+        }
+    }
+    let mut browser = None;
+    'found: for (said, stem) in BROWSERS {
+        for pre in ["in", "im", "mit", "in den", "in dem"] {
+            let tail = format!(" {pre} {said}");
+            if ends(&head, &tail) {
+                head.truncate(head.len() - tail.len());
+                browser = Some(stem);
+                break 'found;
+            }
+        }
+    }
+    for tail in [" im browser", " im internet"] {
+        if ends(&head, tail) {
+            head.truncate(head.len() - tail.len());
+        }
+    }
+    let url = url(&head).or_else(|| verb_last.then(|| url(&format!("öffne {head}"))).flatten())?;
+    let rest = rest
+        .trim()
+        .trim_end_matches('.')
+        .trim_matches(['„', '“', '”', '"'])
+        .trim();
+    Some(Visit {
+        url,
+        browser,
+        rest: (!rest.is_empty()).then(|| rest.to_string()),
+    })
+}
+
+/// Speech recognition writes "Chrom" for the browser.
+pub fn chrome_not_chrom(text: &str) -> String {
+    let word = |w: &str| {
+        let bare = w.trim_end_matches(['.', ',', '!', '?', ':']);
+        if bare == "Chrom" || bare == "chrom" {
+            format!("Chrome{}", &w[bare.len()..])
+        } else {
+            w.to_string()
+        }
+    };
+    let dictated = text.to_lowercase();
+    if ["schreib", "tipp", "diktier"].iter().any(|v| dictated.contains(v)) {
+        return text.to_string();
+    }
+    text.split(' ').map(word).collect::<Vec<_>>().join(" ")
 }
 
 /// The site part of an address: "https://www.amazon.de/x" -> "www.amazon.de".
@@ -1292,18 +1378,49 @@ mod tests {
 
     #[test]
     fn an_address_with_a_task_on_it() {
+        let v = |t: &str| visit(&tidy(t)).map(|v| (v.url, v.browser, v.rest));
+        let got = |u: &str, b: Option<&'static str>, r: Option<&str>| Some((u.to_string(), b, r.map(str::to_string)));
         assert_eq!(
-            address_and_rest("Öffne de.wikipedia.org/wiki/Bremen und scroll runter bis Geschichte"),
-            Some((
-                "https://de.wikipedia.org/wiki/Bremen".into(),
-                "scroll runter bis Geschichte".into()
-            ))
+            v("Öffne de.wikipedia.org/wiki/Bremen und scroll runter bis Geschichte"),
+            got(
+                "https://de.wikipedia.org/wiki/Bremen",
+                None,
+                Some("scroll runter bis Geschichte")
+            )
         );
-        assert_eq!(address_and_rest("Öffne Chrome und geh auf x.com"), None);
-        assert_eq!(address_and_rest("Öffne x.com"), None);
+        assert_eq!(
+            v("httpbin.org/forms/post öffnen: „Füll das Formular aus: Name Test Tester, aber schick es nicht ab“."),
+            got(
+                "https://httpbin.org/forms/post",
+                None,
+                Some("Füll das Formular aus: Name Test Tester, aber schick es nicht ab")
+            )
+        );
+        assert_eq!(
+            v("Öffne httpbin.org slash forms slash post in Chrom."),
+            got("https://httpbin.org/forms/post", Some("chrome"), None)
+        );
+        assert_eq!(
+            v("Öffne x.com in Edge, dann lies vor"),
+            got("https://x.com", Some("msedge"), Some("lies vor"))
+        );
+        assert_eq!(v("Öffne x.com"), got("https://x.com", None, None));
+        for t in [
+            "Öffne Chrome und geh auf x.com",
+            "Schreib Anna: schau auf x.com",
+            "Öffne Excel in Chrome",
+            "Die Datei öffnen: einkauf.txt",
+        ] {
+            assert_eq!(v(t), None, "{t}");
+        }
         assert_eq!(
             url("Öffne youtube.com/watch?v=dQw4w9WgXcQ").as_deref(),
             Some("https://youtube.com/watch?v=dQw4w9WgXcQ")
+        );
+        assert_eq!(chrome_not_chrom("Schließe Chrom."), "Schließe Chrome.");
+        assert_eq!(
+            chrome_not_chrom("Schreib Chrom ist ein Metall"),
+            "Schreib Chrom ist ein Metall"
         );
     }
 
