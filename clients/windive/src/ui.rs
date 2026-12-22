@@ -49,6 +49,11 @@ unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
         let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
         // Keys Windive (or anyone) injects are not the user talking.
         let injected = k.flags.0 & LLKHF_INJECTED.0 != 0;
+        // The user's own typing: a running dictation starts anew at the
+        // cursor (dictation.rs). Shift, Ctrl and Alt alone move nothing.
+        if down && !injected && !matches!(k.vkCode, 0x10..=0x12 | 0xA0..=0xA5) {
+            crate::dictation::USER_ACTED.fetch_add(1, Relaxed);
+        }
         if !injected && k.vkCode == VK_RCONTROL.0 as u32 {
             if down && !PTT_HELD.swap(true, Relaxed) {
                 PTT_OTHER.store(false, Relaxed);
@@ -91,9 +96,9 @@ const WM_FOLLOW_END: u32 = WM_APP + 12;
 const WM_RUN_TEXT: u32 = WM_APP + 13;
 /// A timer or reminder is due: the text to show and say.
 const WM_REMIND: u32 = WM_APP + 14;
+/// Keep listening without the wake word from now, if that is switched on.
+const WM_FOLLOW_ON: u32 = WM_APP + 15;
 
-/// "Schreib mit": what is said goes into the app in front as text.
-static DICTATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The last request that ran as a task, for "nochmal".
 static LAST_TASK: Mutex<Option<String>> = Mutex::new(None);
 
@@ -131,6 +136,8 @@ const TIMER_WAKE: usize = 9;
 const FOLLOW: Duration = Duration::from_secs(20);
 /// The wake word is on but the microphone was missing: try again.
 const TIMER_EAR_RETRY: usize = 10;
+/// A dictation ends by itself after this long without a word.
+const DICTATION_QUIET: Duration = Duration::from_secs(10 * 60);
 /// Shorter than this is a tap: the task window opens for typing.
 const TALK_MIN: Duration = Duration::from_millis(450);
 /// The language Freefall's speech-to-text listens for.
@@ -204,6 +211,8 @@ thread_local! {
     static ENROLL: std::cell::RefCell<Option<Vec<Vec<u8>>>> = const { std::cell::RefCell::new(None) };
     /// Conversation mode was on at the last poll (to say when it ends).
     static WAS_FOLLOWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A dictation ran at the last poll.
+    static WAS_DICTATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -566,7 +575,7 @@ pub fn forget_key(name: &'static str) {
 /// An API key: from the Windows vault (set in the setup), else the old way,
 /// an environment variable of this process or, when Windive was started
 /// before it was set, of the user in the registry.
-fn key(name: &str) -> Option<String> {
+pub(crate) fn key(name: &str) -> Option<String> {
     if let Some(v) = vault::read(name) {
         return Some(v);
     }
@@ -1040,6 +1049,9 @@ fn on_wake_info(main: HWND, text: &str) {
 /// task runs, what follows corrects that task (Skydive does this too: talk
 /// over it, it changes course).
 fn on_wake() {
+    if crate::desk::dictating() {
+        return; // the microphone is open anyway
+    }
     if settings::ai() == settings::Ai::Live {
         if !live_running() {
             let main = state().main;
@@ -1104,6 +1116,16 @@ fn keep_working_in_recent_app() {
 
 fn poll_ear() {
     let busy = state().busy;
+    let dictating = crate::desk::dictating();
+    let turned = WAS_DICTATING.with(|w| w.replace(dictating)) != dictating;
+    if dictating {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+        // SAFETY: only reads key state; the low bit: pressed since last time.
+        if unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } & 1 != 0 {
+            crate::dictation::USER_ACTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let keep = if dictating { DICTATION_QUIET } else { FOLLOW };
     // (heard, was in conversation mode, still is)
     let (heard, following, now) = EAR.with(|e| {
         let mut e = e.borrow_mut();
@@ -1113,23 +1135,33 @@ fn poll_ear() {
         // A question is answered without the wake word, also when the
         // conversation mode is off.
         let asked = question().is_some();
+        e.dictation = dictating;
+        if turned {
+            if dictating || settings::conversation_on() {
+                e.follow(keep);
+            } else {
+                e.end_follow();
+            }
+        }
         if asked != e.answer {
             e.answer = asked;
             if asked {
                 e.headset = crate::act::output_is_headset();
-                e.follow(FOLLOW);
-            } else if !settings::conversation_on() {
+                e.follow(keep);
+            } else if !settings::conversation_on() && !dictating {
                 e.end_follow();
             }
         }
         let was = e.following();
         if (busy && was) || asked {
-            e.follow(FOLLOW); // a running task keeps the conversation open
+            e.follow(keep); // a running task keeps the conversation open
         }
         (e.poll(), was, e.following())
     });
     if WAS_FOLLOWING.with(|w| w.replace(now)) != now {
-        if !now {
+        if !now && dictating {
+            crate::desk::end();
+        } else if !now {
             append(&format!(
                 "💬 Gespräch beendet – wieder mit {} wecken.",
                 wake::word_name()
@@ -1142,6 +1174,9 @@ fn poll_ear() {
         enroll_take(pcm);
         return;
     }
+    if pcm.is_empty() && dictating {
+        return;
+    }
     if pcm.is_empty() {
         append("🎤 Nach dem Startwort kam nichts – wieder bereit.");
         if !state().busy {
@@ -1150,13 +1185,15 @@ fn poll_ear() {
         refresh_label();
         return;
     }
-    append(&format!("🎤 {:.1} s gehört", audio::seconds(pcm.len())));
+    if !dictating {
+        append(&format!("🎤 {:.1} s gehört", audio::seconds(pcm.len())));
+    }
     // After the first request, the next ones need no wake word (Skydive
     // listens all along; here for FOLLOW after the last one).
-    if settings::conversation_on() {
+    if settings::conversation_on() || dictating {
         EAR.with(|e| {
             if let Some(e) = e.borrow_mut().as_mut() {
-                e.follow(FOLLOW);
+                e.follow(keep);
             }
         });
     }
@@ -1422,6 +1459,24 @@ fn submit() {
     if text.is_empty() {
         return;
     }
+    // A question of the dictation or of Live: no task runs that would take
+    // the answer ("Ja" became a task of its own, 22.12.2026).
+    if let Some(q) = question()
+        && (crate::desk::dictating() || live_running())
+    {
+        let out = |l: String| append(&l);
+        let answered = answer_question(q, &text, &out) || (task::is_stop(&text) && answer_question(q, "nein", &out));
+        if answered || !live_running() {
+            // SAFETY: clearing a live edit control.
+            unsafe {
+                let _ = SetWindowTextW(input, w!(""));
+            }
+            if !answered {
+                not_an_answer(q, &text, &out);
+            }
+            return;
+        }
+    }
     if live_running() {
         // Live: typed words go into the conversation.
         // SAFETY: clearing a live edit control.
@@ -1439,6 +1494,10 @@ fn submit() {
     // SAFETY: clearing a live edit control.
     unsafe {
         let _ = SetWindowTextW(input, w!(""));
+    }
+    if crate::desk::dictating() {
+        crate::desk::text(text);
+        return;
     }
     if state().busy {
         // Typed while a task runs: a correction, as when it is spoken.
@@ -1544,12 +1603,24 @@ fn trash_file(text: &str, mode: Mode, out: &dyn Fn(String)) -> bool {
 }
 
 fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(String)) {
+    // Tidied words have lost their last mark; a mail or letter keeps it.
+    let mark = text.trim().chars().last().filter(|c| ".!?".contains(*c));
     let text = &task::chrome_not_chrom(&task::tidy(text));
     if task::is_stop(text) {
         // "Stopp" went to the model as a task, and the next request then
         // counted as its correction (19.12.2026).
         crate::speak::stop();
         out("Es läuft gerade nichts.".into());
+        return;
+    }
+    let ended = format!("{text}{}", mark.map(String::from).unwrap_or_default());
+    if let Some(w) = crate::desk::wish(&ended) {
+        if mode == Mode::DryRun || mode == Mode::Guide {
+            out("(Probe) Das macht Windive nur im Modus „Handeln“ oder „Steuern“.".into());
+        } else {
+            companion::set_mood(Mood::Acting);
+            crate::desk::run(w);
+        }
         return;
     }
     if let Some(q) = crate::quick::parse(text)
@@ -2190,13 +2261,14 @@ fn quick(q: crate::quick::Quick, mode: Mode, target: Option<String>, out: &dyn F
                 None => out("Es gab noch keinen Auftrag, den ich wiederholen kann.".into()),
             }
         }
-        DictateOn => {
-            DICTATING.store(true, std::sync::atomic::Ordering::Relaxed);
-            say("Diktat an. Ich schreibe mit, bis du „Diktat Ende“ sagst.");
-        }
+        // run_task hands it to desk.rs before it comes here.
+        DictateOn => return false,
         DictateOff => {
-            DICTATING.store(false, std::sync::atomic::Ordering::Relaxed);
-            say("Diktat beendet.");
+            if crate::desk::dictating() {
+                crate::desk::end();
+            } else {
+                say("Es läuft kein Diktat.");
+            }
         }
         Calc { said, result } => {
             let n = crate::quick::german_number(result);
@@ -2730,19 +2802,24 @@ fn confirm(r: &freefall_client_core::protocol::ConfirmRequest) -> bool {
     {
         what = format!("{what}\n{}", task::delete_text(&names));
     }
-    let question = task::spoken_question(&what);
-    let click = task::needs_click(&what);
+    // Windive's own question (desk.rs) says it itself in the first line. A
+    // mail about an order costs nothing.
+    let own = r.confirm_id == OWN_QUESTION;
+    let (question, click) = if own {
+        what = r.summary.clone();
+        (what.lines().next().unwrap_or("").to_string(), None)
+    } else {
+        (task::spoken_question(&what), task::needs_click(&what))
+    };
     let hint = match click {
         Some(why) => format!("\n({why} Bitte hier anklicken, ein gesprochenes „Ja“ reicht nicht.)"),
         None => "\n(Du kannst auch „Ja“ oder „Nein“ sagen.)".into(),
     };
-    let text = wide(&format!(
-        "Windive möchte jetzt:
-
-{what}
-
-{question}{hint}"
-    ));
+    let text = wide(&if own {
+        format!("{what}\n{hint}")
+    } else {
+        format!("Windive möchte jetzt:\n\n{what}\n\n{question}{hint}")
+    });
     let popup = state().popup;
     post_box(
         state().main,
@@ -2809,6 +2886,61 @@ fn confirm(r: &freefall_client_core::protocol::ConfirmRequest) -> bool {
         return false;
     }
     answer == IDYES
+}
+
+/// `ConfirmRequest::confirm_id` of questions Windive asks by itself.
+const OWN_QUESTION: &str = "windive-desk";
+
+/// Ask the user; the first line is spoken.
+pub fn ask_own(q: &str) -> bool {
+    confirm(&freefall_client_core::protocol::ConfirmRequest {
+        confirm_id: OWN_QUESTION.into(),
+        cmd_id: None,
+        summary: q.into(),
+        countdown_s: 0.0,
+    })
+}
+
+/// A line in the task window, from any thread.
+pub fn line(s: String) {
+    post_box(state().main, WM_LINE, s);
+}
+
+pub fn dictation_began() {
+    // SAFETY: plain system sound.
+    unsafe {
+        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_OK);
+    }
+    if !settings::wake_on() {
+        line("Das Startwort ist aus: zum Diktieren Strg+Leertaste halten und sprechen.".into());
+    }
+}
+
+pub fn dictation_ended() {
+    companion::set_mood(Mood::Idle);
+}
+
+/// Speech is recognized on this PC (then twice costs nothing).
+pub fn hears_here() -> bool {
+    settings::local_stt_on() && crate::localstt::ready()
+}
+
+/// A text from the model (think.rs), on this PC when that is chosen.
+pub fn think(task: &str) -> Result<String, String> {
+    let local = (settings::ai() == settings::Ai::Local)
+        .then(|| task::local_provider(&ollama_models()))
+        .flatten();
+    let model = local.as_deref().map(|m| m.split_once(':').map_or(m, |(_, m)| m));
+    crate::think::ask(&keys(), model, task)
+}
+
+/// Bring the app `name` to the front.
+pub fn bring(name: &str) {
+    apps::focus(name);
+}
+
+pub fn open_app(name: &str) -> Result<(), String> {
+    apps::open(name, Duration::from_secs(20)).map(|_| ())
 }
 
 /// The open confirmation, for an answer by voice.
@@ -2922,7 +3054,7 @@ unsafe extern "system" fn place_confirm(code: i32, wp: WPARAM, lp: LPARAM) -> LR
 
 /// Shortcut down: record while it is held. A tap ends up as typing.
 fn start_talk(main: HWND, key: u16) {
-    if settings::ai() == settings::Ai::Live {
+    if settings::ai() == settings::Ai::Live && !crate::desk::dictating() {
         toggle_live(main);
         return;
     }
@@ -3119,7 +3251,7 @@ fn ollama_models() -> Vec<String> {
 /// through the cloud service a key reaches.
 ///
 /// `answer`: a yes or no is expected.
-fn hear(pcm: &[u8], answer: bool) -> Result<String, String> {
+pub fn hear(pcm: &[u8], answer: bool) -> Result<String, String> {
     let py = python().ok_or("Freefall-Gehirn nicht gefunden")?;
     if settings::local_stt_on() && crate::localstt::ready() {
         return crate::localstt::transcribe(&py, brain_src().as_deref(), pcm, answer);
@@ -3315,6 +3447,15 @@ fn toggle_live(main: HWND) {
                 power = Some(said.to_string());
                 steer(Steer::Stop);
             }
+            // Letters, mails and WhatsApp: done here directly, the agent
+            // would click its way there.
+            if let Some(said) = line.strip_prefix("live.user: ")
+                && power.is_none()
+                && crate::desk::wish(&without_wake_words(said.to_string())).is_some()
+            {
+                power = Some(without_wake_words(said.to_string()));
+                steer(Steer::Stop);
+            }
             // "Stopp", "Tschüss", "Danke, das war's" end the session: the
             // model only said "ich halte an" and went on listening.
             if let Some(said) = line.strip_prefix("live.user: ")
@@ -3338,6 +3479,7 @@ fn toggle_live(main: HWND) {
             let _ = PostMessageW(Some(hwnd(main_raw)), WM_DONE, WPARAM(0), LPARAM(0));
         }
         if let Some(text) = power {
+            post(WM_FOLLOW_ON);
             post_box(main_raw, WM_RUN_TEXT, text);
         }
     });
@@ -3365,6 +3507,14 @@ fn live_friendly(line: &str) -> Option<String> {
 fn submit_voice(pcm: Vec<u8>, heard_freely: bool) {
     if live_running() {
         return; // the live session hears the microphone itself
+    }
+    if crate::desk::dictating() {
+        if question().is_some() {
+            live_answer(pcm, state().main);
+        } else {
+            crate::desk::voice(pcm);
+        }
+        return;
     }
     let (busy, mode, target, main) = {
         let s = state();
@@ -3397,25 +3547,6 @@ fn submit_voice(pcm: Vec<u8>, heard_freely: bool) {
                 post(WM_FOLLOW_END);
                 if settings::speak_on() {
                     crate::speak::say("Gern.");
-                }
-            }
-            Ok(text) if DICTATING.load(std::sync::atomic::Ordering::Relaxed) => {
-                if crate::quick::is_dictate_off(&text) {
-                    DICTATING.store(false, std::sync::atomic::Ordering::Relaxed);
-                    out("Diktat beendet.".into());
-                    if settings::speak_on() {
-                        crate::speak::say("Diktat beendet.");
-                    }
-                } else {
-                    // The task window may have taken the front: the words go
-                    // to the app the user dictates into.
-                    if let Some(t) = &target {
-                        apps::focus(t);
-                        std::thread::sleep(Duration::from_millis(250));
-                    }
-                    let typed = crate::quick::dictation(&text);
-                    crate::act::type_text(&format!("{typed} "));
-                    out(format!("✎ {text}"));
                 }
             }
             Ok(text) => {
@@ -3794,6 +3925,16 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONEXCLAMATION);
             }
             crate::speak::say(&text);
+            LRESULT(0)
+        }
+        WM_FOLLOW_ON => {
+            if settings::conversation_on() {
+                EAR.with(|e| {
+                    if let Some(e) = e.borrow_mut().as_mut() {
+                        e.follow(FOLLOW);
+                    }
+                });
+            }
             LRESULT(0)
         }
         WM_RUN_TEXT => {

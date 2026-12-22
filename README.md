@@ -105,6 +105,9 @@ These quick commands understand German phrasing for now; everything else goes to
 
 - **Four ways to help:** *Probe* (shows only), *Show* (explains with markers), *Act* (in the background, your mouse stays free), *Drive* (real mouse and keyboard).
 - **UI Automation first:** subject, recipient and search fields are filled directly instead of clicked blindly.
+- **Dictation with formatting and corrections** (German commands): "Neuer Brief an …" or "Schreib mit", then "neuer Absatz", "fett an … fett aus", "mach Rechnung fett", "ersetze Montag durch Dienstag", "streich das", "rückgängig", "korrigiere den Text", "als PDF speichern". Word and Outlook mails are written through their object model, other apps with the keyboard.
+- **Classic Outlook directly:** the right account and folder, write, reply, move, delete (into "Deleted Items") and bring back, attach files. The question before sending names account, recipients, subject and attachments.
+- **WhatsApp:** finds the chat, checks the name and asks before sending.
 - **Mail:** "any new mail?" reads sender and subject, "read the mail", "reply …" writes the answer and stops before Send.
 - **"Windi", a small companion,** flies to where Windive is clicking.
 - **Memory:** "remember: …" and preferences like "call me Alex" (optional, stored locally).
@@ -145,7 +148,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 | "Put milk and eggs on the shopping list" | keeps lists you can have read out |
 | "Remind me in 20 minutes about the laundry" | chimes on time, even after a restart |
 | "Pause", "next track", "volume to 30" | media and volume, no model |
-| "Take dictation" … "end dictation" | types what you say |
+| "Schreib mit" … "Diktat Ende" | writes what you say, with paragraphs, bold and corrections |
 | "Any new mail?" | reads out sender and subject of the unread mails |
 | *(Live)* "What do you see on my screen?" | answers by voice while you keep talking |
 | "How many days until Christmas?" | "6 days until Christmas 2026 (Thursday)." |
@@ -157,6 +160,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.10.0** | New dictation: flowing, with paragraphs, bold/italic/size, lists and spoken corrections, straight into Word and Outlook; Outlook accounts, folders, delete, move and bring back without clicks; WhatsApp messages; have text rewritten; from Live too. Typing into Windows Notepad no longer loses letters |
 | **0.9.21** | spoken yes/no is understood reliably, in Live too; shut down, restart, sleep by voice |
 | **0.9.20** | A "Ja" written down as "Yeah" counts; folder windows are closed by name ("Schließe den Papierkorb"); "Leere den Papierkorb" asks first and wants a click |
 | **0.9.19** | "Okay, …", "Ja gut, dann …" before a request no longer matter; a quick "Ja" or "Nein" is heard at once, with a headset even into the question; "Stopp" with nothing running is no task |

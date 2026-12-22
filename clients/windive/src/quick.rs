@@ -1162,34 +1162,6 @@ pub fn is_dictate_off(t: &str) -> bool {
     .contains(&t.as_str())
 }
 
-/// Dictated words as they go into the field: "neuer absatz", "neue zeile"
-/// and spoken punctuation the recognizer wrote out as words.
-pub fn dictation(text: &str) -> String {
-    let mut out = text.trim().to_string();
-    for (said, put) in [
-        (" neuer Absatz", "\n\n"),
-        (" neuer absatz", "\n\n"),
-        ("Neuer Absatz", "\n\n"),
-        ("neuer Absatz", "\n\n"),
-        ("neuer absatz", "\n\n"),
-        (" neue Zeile", "\n"),
-        (" neue zeile", "\n"),
-        ("Neue Zeile", "\n"),
-        ("neue Zeile", "\n"),
-        ("neue zeile", "\n"),
-    ] {
-        out = out.replace(said, put);
-    }
-    // "Absatz." after the break: the recognizer adds a full stop to it.
-    out = out
-        .replace("\n\n. ", "\n\n")
-        .replace("\n\n, ", "\n\n")
-        .replace("\n. ", "\n")
-        .replace("\n, ", "\n");
-    out = out.replace(" \n", "\n").replace("\n ", "\n");
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1445,9 +1417,5 @@ mod tests {
         assert_eq!(parse("Schreib mit"), Some(DictateOn));
         assert_eq!(parse("Diktat Ende."), Some(DictateOff));
         assert!(is_dictate_off("Ende Diktat!"));
-        assert_eq!(
-            dictation("Hallo Anna, neuer Absatz. Bis morgen neue Zeile Gruß"),
-            "Hallo Anna,\n\nBis morgen\nGruß"
-        );
     }
 }

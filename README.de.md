@@ -103,6 +103,9 @@ Im Menü am Symbol unter **„KI-Modus“** wählst du, wie Windive denkt:
 
 - **Vier Arten zu helfen:** *Probe* (zeigt nur), *Zeigen* (erklärt mit Markierungen), *Handeln* (im Hintergrund, deine Maus bleibt frei), *Steuern* (echte Maus und Tastatur).
 - **Felder direkt ansprechen** über die Windows-Bedienungshilfen: Betreff, Empfänger und Suchfelder werden gezielt gefüllt statt blind angeklickt.
+- **Diktieren mit Format und Korrektur:** „Neuer Brief an die Stadtwerke“ oder „Schreib mit“. Beim Sprechen gehen „neuer Absatz“, „Leerzeile“, „fett an … fett aus“, „mach Rechnung fett“, „zentriert“, „Schriftgröße 14“, „Aufzählung“, „ersetze Montag durch Dienstag“, „streich das“, „letzten Satz löschen“, „rückgängig“, „korrigiere den Text“, „formuliere den letzten Absatz höflicher“, „speichern“, „als PDF speichern“. Word und Outlook-Mails schreibt Windive direkt, andere Programme über die Tastatur. „Wörtlich …“ schreibt einen Befehl als Text, „Diktat Ende“ hört auf.
+- **Outlook (klassisch) direkt:** „Schreib eine Mail an Anna vom Konto Firma“, „Öffne den Posteingang von Firma“, „Verschiebe die Mail in den Ordner Rechnungen“, „Lösch die Mail von Post“ (kommt in „Gelöschte Elemente“), „Hol die Mail zurück“, „Antworte, dass es passt“, „Häng die Datei Rechnung an“. Vor dem Senden nennt die Rückfrage Konto, Empfänger, Betreff und Anhang.
+- **WhatsApp:** „Schreib Anna auf WhatsApp: Ich komme später“ sucht den Chat, prüft den Namen und fragt vor dem Senden.
 - **Mail:** „Neue Mails?“ liest Absender und Betreff vor, „Lies die Mail vor“, „Antworte …“ schreibt die Antwort und hält vor dem Senden an.
 - **Begleiter „Windi“** fliegt dorthin, wo Windive gerade klickt.
 - **Gedächtnis:** „Merk dir: …“ und Vorlieben wie „nenn mich Alex“ (abschaltbar, lokal gespeichert).
@@ -143,7 +146,8 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 | „Setz Milch und Eier auf die Einkaufsliste“ | führt Listen, die du dir vorlesen lassen kannst |
 | „Erinnere mich in 20 Minuten an die Wäsche“ | meldet sich pünktlich, auch nach einem Neustart |
 | „Pause“, „nächster Titel“, „Lautstärke auf 30“ | Medien und Lautstärke, ohne KI |
-| „Diktat“ … „Diktat beenden“ | tippt mit, was du sagst |
+| „Schreib mit“ … „Diktat Ende“ | schreibt mit, was du sagst, mit Absätzen, Fettschrift und Korrekturen |
+| „Schreib einen Brief an die Bank, dass ich das Konto kündige“ | setzt den Brief in Word auf, du änderst ihn per Sprache |
 | „Neue Mails?“ | liest Absender und Betreff der ungelesenen vor |
 | *(Live)* „Was siehst du auf meinem Bildschirm?“ | antwortet mit Stimme, während du weitersprichst |
 | „Wie viele Tage bis Weihnachten?“ | „Noch 6 Tage bis Weihnachten 2026 (Donnerstag).“ |
@@ -155,6 +159,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.10.0** | Diktat neu: fließend, mit Absätzen, Fett/Kursiv/Größe, Aufzählung und Korrektur per Sprache, direkt in Word und Outlook; Outlook-Konten, Ordner, Löschen, Verschieben und Zurückholen ohne Klicks; WhatsApp-Nachrichten; Text überarbeiten lassen; auch aus Live heraus. Tippen im Windows-Editor verliert keine Buchstaben mehr |
 | **0.9.21** | gesprochenes Ja/Nein wird zuverlässig verstanden, auch in Live; PC herunterfahren, neu starten, schlafen legen per Sprache |
 | **0.9.20** | Ein als „Yeah“ verstandenes „Ja“ zählt; Ordnerfenster lassen sich beim Namen schließen („Schließe den Papierkorb“); „Leere den Papierkorb“ fragt vorher und braucht einen Klick |
 | **0.9.19** | „Okay, …“ oder „Ja gut, dann …“ vor einem Auftrag stört nicht mehr; ein schnelles „Ja“ oder „Nein“ wird sofort gehört, mit Headset sogar in die Frage hinein; „Stopp“ ohne laufenden Auftrag ist kein Auftrag |

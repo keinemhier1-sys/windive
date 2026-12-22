@@ -37,6 +37,12 @@ const PRE_ROLL_BYTES: usize = audio::RATE as usize * 2 * 2 / 5; // 0.4 s
 /// Nothing said after the wake word: give up.
 /// The same after a question: "Ja" needs no thinking pause.
 const ANSWER_PAUSE: Duration = Duration::from_millis(800);
+/// Dictating: every sentence goes in at once, a thinking pause does no harm
+/// (desk.rs hears it again together with what follows).
+const DICTATION_PAUSE: Duration = Duration::from_millis(700);
+/// Someone talks on and on: a short breath is enough after this long.
+const DICTATION_LONG: Duration = Duration::from_secs(7);
+const BREATH: Duration = Duration::from_millis(300);
 const NO_SPEECH: Duration = Duration::from_secs(5);
 /// The longest request after the wake word. 15 s cut a detailed request
 /// in the middle (18.12.2026); push to talk allows 120 s.
@@ -213,6 +219,8 @@ pub struct Ear {
     follow_until: Option<Instant>,
     /// A question is open: what comes is a short answer.
     pub answer: bool,
+    /// A dictation runs: short pauses.
+    pub dictation: bool,
     /// The sound goes to a headset: Windive's voice does not reach the
     /// microphone, so an answer may fall into its question.
     pub headset: bool,
@@ -264,6 +272,7 @@ impl Ear {
             capture: None,
             follow_until: None,
             answer: false,
+            dictation: false,
             headset: false,
             pre: Vec::new(),
             loud: 0,
@@ -352,6 +361,11 @@ impl Ear {
             c.quiet_since = now;
         }
         c.pcm.extend_from_slice(&fresh);
+        let pause = match () {
+            () if self.answer || !self.dictation => pause,
+            () if now - c.since > DICTATION_LONG => BREATH,
+            () => DICTATION_PAUSE,
+        };
         let done = capture_done(c.spoke.is_some(), now - c.since, now - c.quiet_since, pause);
         if !done {
             return None;

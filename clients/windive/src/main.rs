@@ -13,18 +13,29 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod desk;
+mod dictate;
+#[cfg(windows)]
+mod dictation;
+#[cfg(windows)]
 mod localstt;
 mod look;
+mod mail;
 mod memory;
 mod more;
+#[cfg(windows)]
+mod outlook;
 mod settings;
 mod task;
+mod think;
 mod trash;
 
 #[cfg(windows)]
 mod act;
 #[cfg(windows)]
 mod audio;
+#[cfg(windows)]
+mod com;
 mod companion;
 #[cfg(windows)]
 mod duck;
@@ -52,6 +63,10 @@ mod vault;
 mod voice;
 #[cfg(windows)]
 mod wake;
+#[cfg(windows)]
+mod whatsapp;
+#[cfg(windows)]
+mod word;
 
 #[cfg(windows)]
 fn main() {

@@ -1,0 +1,995 @@
+//! "Schreib eine Mail an Anna vom Konto Firma", "lösch die Mail von Post",
+//! "öffne den Ordner Rechnungen": what the user wants from Outlook, and
+//! from WhatsApp. Only words here; outlook.rs and whatsapp.rs do it.
+
+use crate::dictate::norm;
+
+/// Which mail is meant.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Which {
+    /// The open or the selected one.
+    This,
+    /// The newest, from this sender or about this, if named.
+    Newest(Option<String>),
+}
+
+/// What a mail should say.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    /// "dass ich später komme": the model writes it out.
+    About(String),
+    /// "Text Hallo, neuer Absatz, bis später": as said.
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mail {
+    New {
+        to: Option<String>,
+        account: Option<String>,
+        subject: Option<String>,
+        body: Option<Body>,
+    },
+    Reply {
+        which: Which,
+        all: bool,
+        body: Option<Body>,
+    },
+    Forward {
+        which: Which,
+        to: Option<String>,
+    },
+    Folder {
+        name: String,
+        account: Option<String>,
+    },
+    Open(Which),
+    /// +1 the next (older) one, -1 the one before.
+    Step(i32),
+    Read(Which),
+    /// How many are unread and from whom.
+    Unread(Option<String>),
+    Delete(Which),
+    DeleteAll(String),
+    Move {
+        which: Which,
+        folder: String,
+        account: Option<String>,
+    },
+    MarkRead(Which, bool),
+    Flag(Which),
+    Search(String),
+    /// Take back the last delete or move.
+    Back,
+    Send,
+    Attach(String),
+    Fetch,
+    Account(String),
+    To(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Chat {
+    Write {
+        to: String,
+        text: String,
+    },
+    /// Open the chat; `dictate`: and write there.
+    Open {
+        to: String,
+        dictate: bool,
+    },
+    Read(String),
+    Unread,
+}
+
+struct Said<'a> {
+    text: &'a str,
+    words: Vec<&'a str>,
+    n: Vec<String>,
+}
+
+impl<'a> Said<'a> {
+    fn new(text: &'a str) -> Self {
+        let words: Vec<&str> = text.split_whitespace().filter(|w| !norm(w).is_empty()).collect();
+        // One key per spoken word, so that positions match: "E-Mail" → "email".
+        let n = words
+            .iter()
+            .map(|w| {
+                let k = norm(w).replace(' ', "");
+                match k.as_str() {
+                    "email" | "emails" | "mails" | "mail" | "mal" if k != "mal" => {
+                        if k.ends_with('s') {
+                            "mails".into()
+                        } else {
+                            "mail".into()
+                        }
+                    }
+                    _ => k,
+                }
+            })
+            .collect();
+        Said { text, words, n }
+    }
+
+    /// The words `a..b` as said, outer punctuation off.
+    fn part(&self, a: usize, b: usize) -> String {
+        let b = b.min(self.words.len());
+        if a >= b {
+            return String::new();
+        }
+        self.words[a..b]
+            .join(" ")
+            .trim_matches(|c: char| ".,:;!?„“\"»«'".contains(c) || c.is_whitespace())
+            .to_string()
+    }
+
+    fn has(&self, w: &[&str]) -> bool {
+        self.n.iter().any(|x| w.contains(&x.as_str()))
+    }
+
+    fn at(&self, w: &[&str], from: usize) -> Option<usize> {
+        (from..self.n.len()).find(|i| w.contains(&self.n[*i].as_str()))
+    }
+
+    fn starts(&self, w: &[&str]) -> bool {
+        self.n.first().is_some_and(|x| w.contains(&x.as_str()))
+    }
+}
+
+const MAIL: [&str; 7] = [
+    "mail",
+    "mails",
+    "nachricht",
+    "nachrichten",
+    "mailadresse",
+    "outlook",
+    "antwort",
+];
+
+/// "info at firma punkt de" → "info@firma.de"
+pub fn address(s: &str) -> String {
+    let low = s.to_lowercase();
+    if !low.contains('@') && !low.contains(" at ") && !low.contains(" ät ") && !low.contains("klammeraffe") {
+        return s.trim().to_string();
+    }
+    // Written out already: the words around it do not belong to it.
+    let whole = |w: &&str| w.split_once('@').is_some_and(|(a, b)| !a.is_empty() && b.contains('.'));
+    if let Some(w) = low
+        .split_whitespace()
+        .map(|w| w.trim_matches([',', '.', ':', ';']))
+        .find(whole)
+    {
+        return w.to_string();
+    }
+    let a = low
+        .replace(" klammeraffe ", "@")
+        .replace(" at ", "@")
+        .replace(" ät ", "@")
+        .replace(" punkt ", ".")
+        .replace(" minus ", "-")
+        .replace(" bindestrich ", "-")
+        .replace(" unterstrich ", "_");
+    a.split_whitespace().collect::<String>().trim_matches('.').to_string()
+}
+
+/// The end of a name that starts at `from`: where the next part begins.
+fn name_end(s: &Said, from: usize) -> usize {
+    let mut i = from;
+    while i < s.n.len() {
+        let w = s.n[i].as_str();
+        let next = s.n.get(i + 1).map(String::as_str).unwrap_or("");
+        let account = ["konto", "account", "adresse", "absender"];
+        if i > from
+            && ([
+                "dass", "mit", "über", "wegen", "vom", "betreff", "und", "ob", "bitte", "zum", "zur", "in", "nach",
+                "als", "vor", "per", "auf", "an", "text", "inhalt",
+            ]
+            .contains(&w)
+                || (["von", "aus"].contains(&w))
+                || (["dem", "meinem"].contains(&w) && account.contains(&next))
+                || (["eine", "die", "neue"].contains(&w) && MAIL.contains(&next)))
+        {
+            break;
+        }
+        i += 1;
+        // "an Anna: ich komme später"
+        if s.words[i - 1].ends_with([':', ',']) && i > from {
+            break;
+        }
+    }
+    i
+}
+
+/// "vom Konto Firma", "von meiner Firma Adresse", "mit dem Konto X", "über X".
+fn account(s: &Said) -> Option<(String, usize, usize)> {
+    for i in 0..s.n.len() {
+        let w = s.n[i].as_str();
+        if ["konto", "account", "absender", "absenderadresse"].contains(&w) && i > 0 {
+            // From the preposition before it.
+            let mut a = i;
+            while a > 0
+                && [
+                    "dem", "meinem", "das", "den", "vom", "von", "mit", "über", "im", "in", "aus", "als",
+                ]
+                .contains(&s.n[a - 1].as_str())
+            {
+                a -= 1;
+            }
+            if a == i {
+                continue;
+            }
+            let e = name_end(s, i + 1);
+            let name = s.part(i + 1, e);
+            if !name.is_empty() {
+                return Some((address(&name), a, e));
+            }
+        }
+        // "von info@firma.de (aus)": an address behind "von" in a new mail.
+        if ["von", "vom", "über"].contains(&w) && s.words.get(i + 1).is_some_and(|x| x.contains('@')) {
+            return Some((address(&s.part(i + 1, i + 2)), i, i + 2));
+        }
+        if w == "von"
+            && s.n.get(i + 1).is_some_and(|x| x == "meiner")
+            && let Some(e) = s.at(&["adresse", "mailadresse"], i)
+        {
+            let name = s.part(i + 2, e);
+            if !name.is_empty() {
+                return Some((address(&name), i, e + 1));
+            }
+        }
+    }
+    None
+}
+
+/// "Text Hallo", "ich komme morgen" after a colon, "dass ich komme".
+fn body(s: &Said, from: usize) -> Option<Body> {
+    let end = s.words.len();
+    // Its own punctuation stays: it is a piece of text.
+    let rest = |i: usize| {
+        let t = s.words[i.min(end)..].join(" ");
+        let t = t.trim_matches([' ', ':', ',', '„', '“', '"']).to_string();
+        (!t.is_empty()).then_some(Body::Text(t))
+    };
+    if let Some(i) = s.at(&["text", "inhalt", "wortlaut"], from) {
+        return rest(i + 1);
+    }
+    let that = s.at(&["dass", "ob", "warum", "wann"], from);
+    let colon = (from..end).find(|i| s.words[*i].ends_with(':') && s.n[*i] != "betreff");
+    match (that, colon) {
+        (t, Some(c)) if t.is_none_or(|t| c < t) => rest(c + 1),
+        (Some(i), _) => {
+            let t = s.part(i, end);
+            (t.split(' ').count() > 1).then_some(Body::About(t))
+        }
+        _ => None,
+    }
+}
+
+fn subject(s: &Said) -> Option<String> {
+    let i = s.at(&["betreff"], 0)?;
+    let e = (i + 1..s.n.len()).find(|j| {
+        ["dass", "text", "inhalt"].contains(&s.n[*j].as_str())
+            || (s.n[*j] == "an" && *j > i + 1)
+            || (s.n[*j] == "vom" && s.n.get(j + 1).is_some_and(|w| w == "konto"))
+    });
+    let t = s.part(i + 1, e.unwrap_or(s.n.len()));
+    (!t.is_empty()).then_some(t)
+}
+
+/// "die Mail von Anna", "die letzte Mail zum Thema X", "diese Mail".
+fn which(s: &Said, upto: usize) -> Which {
+    let von = (0..upto).find(|i| {
+        ["von", "vom"].contains(&s.n[*i].as_str()) && s.n.get(i + 1).is_some_and(|w| w != "konto" && w != "dem")
+            || ["thema", "betreff"].contains(&s.n[*i].as_str())
+    });
+    if let Some(i) = von {
+        let e = name_end(s, i + 1).min(upto);
+        let mut name = s.part(i + 1, e);
+        for a in ["der ", "dem ", "Firma "] {
+            name = name.strip_prefix(a).unwrap_or(&name).to_string();
+        }
+        if !name.is_empty() {
+            return Which::Newest(Some(address(&name)));
+        }
+    }
+    if (0..upto)
+        .any(|i| ["letzte", "letzten", "neueste", "neuesten", "neuste", "neusten", "neue"].contains(&s.n[i].as_str()))
+    {
+        return Which::Newest(None);
+    }
+    Which::This
+}
+
+fn without_lead(text: &str) -> String {
+    let mut t = text.trim();
+    loop {
+        let low = t.to_lowercase();
+        let lead = [
+            "bitte ",
+            "kannst du ",
+            "könntest du ",
+            "jetzt ",
+            "okay ",
+            "okay, ",
+            "ok ",
+            "und ",
+            "dann ",
+            "mal ",
+            "öffne outlook und ",
+            "in outlook ",
+        ]
+        .iter()
+        .find(|l| low.starts_with(**l));
+        match lead {
+            Some(l) => t = t[l.len()..].trim_start(),
+            None => return t.to_string(),
+        }
+    }
+}
+
+/// `here`: Outlook is in front, so "lösch die" means a mail.
+pub fn parse(text: &str, here: bool) -> Option<Mail> {
+    let text = without_lead(text);
+    let s = Said::new(&text);
+    let full = s.n.join(" ");
+    let t = full.trim_end_matches(" bitte");
+    if s.has(&["whatsapp", "sms", "telegram", "signal", "teams"]) {
+        return None;
+    }
+    let mail = s.has(&MAIL);
+    let end = s.n.len();
+    match t {
+        "sende die mail"
+        | "mail senden"
+        | "mail abschicken"
+        | "schick die mail ab"
+        | "schicke die mail ab"
+        | "sende die mail ab"
+        | "mail absenden" => return Some(Mail::Send),
+        "mails abrufen"
+        | "ruf die mails ab"
+        | "ruf meine mails ab"
+        | "rufe meine mails ab"
+        | "rufe die mails ab"
+        | "outlook aktualisieren"
+        | "senden und empfangen" => return Some(Mail::Fetch),
+        "hol die mail zurück"
+        | "hole die mail zurück"
+        | "mail zurückholen"
+        | "mail wiederherstellen"
+        | "stell die mail wieder her"
+        | "stelle die mail wieder her"
+        | "mail löschen rückgängig" => {
+            return Some(Mail::Back);
+        }
+        "nächste mail" | "die nächste mail" | "zur nächsten mail" | "öffne die nächste mail" => {
+            return Some(Mail::Step(1));
+        }
+        "vorherige mail" | "die vorherige mail" | "mail davor" | "öffne die vorherige mail" => {
+            return Some(Mail::Step(-1));
+        }
+        _ => {}
+    }
+    if here {
+        match t {
+            "rückgängig" | "hol sie zurück" | "hol die zurück" | "mach das rückgängig" => {
+                return Some(Mail::Back);
+            }
+            "nächste" | "die nächste" | "weiter" => return Some(Mail::Step(1)),
+            "vorherige" | "die vorherige" | "zurück" => return Some(Mail::Step(-1)),
+            "löschen" | "lösch das" | "lösche das" | "lösch die" | "lösche die" | "lösch sie" | "lösche sie"
+            | "weg damit" | "in den papierkorb" => return Some(Mail::Delete(Which::This)),
+            "antworten" | "antworte" | "antworte darauf" => {
+                return Some(Mail::Reply {
+                    which: Which::This,
+                    all: false,
+                    body: None,
+                });
+            }
+            "senden" | "abschicken" | "absenden" => return Some(Mail::Send),
+            "vorlesen" | "lies vor" | "lies sie vor" | "lies die vor" => return Some(Mail::Read(Which::This)),
+            _ => {}
+        }
+    }
+    // Reply
+    let reply_all = t.contains("allen") || t.contains("alle ");
+    if s.starts(&["antworte", "antwort", "beantworte"]) && (mail || here || s.has(&["von", "allen", "dass"]))
+        || t.contains("auf die mail") && s.has(&["antworte", "antworten"])
+        || ["allen antworten", "antworte allen"].contains(&t)
+    {
+        let stop = s.at(&["dass", "ob"], 0).unwrap_or(end);
+        let colon = s.words.iter().position(|w| w.ends_with(':')).map_or(end, |i| i + 1);
+        let mut w = which(&s, stop.min(colon));
+        // "antworte Anna, dass …"
+        if w == Which::This && !mail && !reply_all && end > 1 {
+            let e = name_end(&s, 1).min(stop);
+            let n = s.part(1, e);
+            if !n.is_empty()
+                && !["darauf", "ihm", "ihr", "ihnen", "auf"].contains(&norm(&n).as_str())
+                && s.n[1] != "auf"
+            {
+                w = Which::Newest(Some(n));
+            }
+        }
+        return Some(Mail::Reply {
+            which: w,
+            all: reply_all,
+            body: body(&s, 1),
+        });
+    }
+    if s.starts(&["leite", "leit", "weiterleiten"])
+        && (mail || here)
+        && (s.has(&["weiter"]) || s.starts(&["weiterleiten"]))
+    {
+        let an = s.at(&["an"], 0);
+        let to = an.map(|i| s.part(i + 1, name_end(&s, i + 1)));
+        let to = to
+            .map(|t| t.trim_end_matches(" weiter").to_string())
+            .filter(|t| !t.is_empty());
+        return Some(Mail::Forward {
+            which: which(&s, an.unwrap_or(end)),
+            to: to.map(|t| address(&t)),
+        });
+    }
+    // New
+    let writes = s.starts(&[
+        "schreib", "schreibe", "verfasse", "erstelle", "erstell", "neue", "schick", "schicke", "sende", "mach", "öffne",
+    ]);
+    if mail
+        && writes
+        && (s.has(&["neue", "eine", "ne", "ein"]) || s.has(&["mail"]) && s.has(&["an"]))
+        && !s.has(&["mails", "ordner"])
+        && (s.starts(&[
+            "schreib", "schreibe", "verfasse", "erstelle", "erstell", "schick", "schicke", "sende",
+        ]) || t.contains("neue mail"))
+    {
+        let acc = account(&s);
+        let mail_at = s.at(&["mail", "nachricht"], 0).unwrap_or(0);
+        let mut to = None;
+        if let Some(i) = s
+            .at(&["an"], 0)
+            .filter(|i| s.at(&["dass", "betreff"], 0).is_none_or(|d| *i < d))
+        {
+            to = Some(s.part(i + 1, name_end(&s, i + 1)));
+        } else if mail_at >= 2 {
+            // "schreib Anna eine Mail"
+            let e = s.at(&["eine", "ne", "die"], 1).unwrap_or(mail_at);
+            to = Some(s.part(1, e));
+        }
+        return Some(Mail::New {
+            to: to.map(|t| address(&t)).filter(|t| !t.is_empty()),
+            account: acc.map(|a| a.0),
+            subject: subject(&s),
+            body: body(&s, mail_at),
+        });
+    }
+    // Draft: account, recipient, attachment
+    if let Some(r) = [
+        "sende vom konto ",
+        "nimm das konto ",
+        "absender ",
+        "konto wechseln auf ",
+        "wechsle das konto auf ",
+    ]
+    .iter()
+    .find(|p| t.starts_with(**p))
+    {
+        return Some(Mail::Account(address(&s.part(r.split_whitespace().count(), end))));
+    }
+    if here && s.starts(&["empfänger", "an"]) && end <= 6 && end > 1 {
+        return Some(Mail::To(address(&s.part(1, end))));
+    }
+    if (s.starts(&["häng", "hänge"]) && s.n.last().is_some_and(|w| w == "an"))
+        || t.starts_with("füge die datei ") && (here || mail)
+    {
+        let a = s.at(&["datei", "pdf"], 0).map_or(1, |i| i + 1);
+        let e = (a..end)
+            .rev()
+            .find(|i| ["an", "hinzu", "ein"].contains(&s.n[*i].as_str()))
+            .unwrap_or(end);
+        let name = s.part(a, e);
+        return (!name.is_empty()).then_some(Mail::Attach(name));
+    }
+    // Delete
+    let deletes = s.starts(&["lösch", "lösche", "entferne", "entfern"]) || s.n.last().is_some_and(|w| w == "löschen");
+    if deletes && (mail || here && s.has(&["von"])) && !s.has(&["datei", "ordner", "konto", "kontakt"]) {
+        if s.has(&["alle", "mails", "nachrichten"]) {
+            return match which(&s, end) {
+                Which::Newest(Some(n)) => Some(Mail::DeleteAll(n.trim_end_matches(" löschen").to_string())),
+                _ => None,
+            };
+        }
+        return Some(Mail::Delete(match which(&s, end) {
+            Which::Newest(Some(n)) => Which::Newest(Some(n.trim_end_matches(" löschen").to_string())),
+            w => w,
+        }));
+    }
+    // Move
+    if s.starts(&[
+        "verschiebe",
+        "verschieb",
+        "leg",
+        "lege",
+        "pack",
+        "packe",
+        "schieb",
+        "schiebe",
+    ]) && (mail || here)
+    {
+        let i = (1..end).rev().find(|i| {
+            ["in", "nach", "ins", "unter"].contains(&s.n[*i].as_str())
+                && s.n.get(i + 1).is_some_and(|w| w != "konto" && w != "dem")
+        })?;
+        let mut a = i + 1;
+        while a < end && ["den", "das", "die", "ordner"].contains(&s.n[a].as_str()) {
+            a += 1;
+        }
+        let acc = account(&s);
+        let e = acc.as_ref().map_or(end, |x| x.1.max(a));
+        let folder = s.part(a, e);
+        let folder = folder.trim_end_matches(" ab").to_string();
+        return (!folder.is_empty()).then(|| Mail::Move {
+            which: which(&s, i),
+            folder,
+            account: acc.map(|x| x.0),
+        });
+    }
+    // Read, unread, flag
+    if s.starts(&["markiere", "markier", "kennzeichne"]) && (mail || here) {
+        if s.has(&["ungelesen", "gelesen"]) {
+            let stop = s.at(&["als"], 0).unwrap_or(end);
+            return Some(Mail::MarkRead(which(&s, stop), s.has(&["gelesen"])));
+        }
+        if s.starts(&["kennzeichne"]) || s.has(&["wichtig"]) {
+            return Some(Mail::Flag(which(&s, end)));
+        }
+    }
+    let asks_new = s.has(&["neue", "neuen", "ungelesene", "ungelesenen"]);
+    if s.has(&["mails", "nachrichten", "post"])
+        && asks_new
+        && !s.has(&["alle"])
+        && (s.starts(&[
+            "habe",
+            "hab",
+            "welche",
+            "wie",
+            "gibt",
+            "zeig",
+            "zeige",
+            "was",
+            "neue",
+            "ungelesene",
+            "lies",
+            "sind",
+        ]))
+        || t == "habe ich post"
+        || t == "habe ich neue mail"
+    {
+        return Some(Mail::Unread(account(&s).map(|a| a.0)));
+    }
+    if (s.starts(&["lies", "lese", "les"]) || t.starts_with("was steht in") || t.starts_with("was schreibt"))
+        && (mail || here)
+    {
+        return Some(Mail::Read(match which(&s, end) {
+            Which::Newest(Some(n)) => Which::Newest(Some(n.trim_end_matches(" vor").to_string())),
+            w => w,
+        }));
+    }
+    // Folder
+    let opens = s.starts(&["öffne", "zeig", "zeige", "geh", "gehe", "wechsle", "wechsel", "spring"]);
+    const KNOWN: [&str; 14] = [
+        "posteingang",
+        "eingang",
+        "postausgang",
+        "gesendet",
+        "gesendete",
+        "gesendeten",
+        "entwürfe",
+        "entwürfen",
+        "spam",
+        "junk",
+        "archiv",
+        "spamordner",
+        "gelöschte",
+        "gelöschten",
+    ];
+    if opens && (s.has(&KNOWN) || s.has(&["ordner"]) && (mail || here)) && !s.has(&["datei", "desktop", "downloads"]) {
+        let acc = account(&s);
+        let known = s.at(&KNOWN, 0);
+        let a = s.at(&["ordner"], 0).map(|i| i + 1).filter(|i| *i < end).or(known)?;
+        let e = acc.as_ref().map(|x| x.1).filter(|x| *x > a).unwrap_or(end);
+        let e = (a + 1..e)
+            .find(|i| ["von", "vom", "in"].contains(&s.n[*i].as_str()))
+            .unwrap_or(e);
+        let name = s.part(a, e);
+        // "Posteingang von Firma"
+        let from = (e < end && ["von", "vom"].contains(&s.n[e].as_str())).then(|| s.part(e + 1, end));
+        return (!name.is_empty()).then(|| Mail::Folder {
+            name,
+            account: acc.map(|x| x.0).or(from.map(|f| address(&f))),
+        });
+    }
+    if opens && mail && !s.has(&["outlook"]) && !s.has(&["mails"]) {
+        return Some(Mail::Open(which(&s, end)));
+    }
+    if s.starts(&["such", "suche", "finde", "find", "zeig", "zeige"]) && mail && !s.has(&["google", "internet"]) {
+        let a = s.at(&["nach", "von", "über", "mit", "zu", "zum"], 0)? + 1;
+        // "suche nach Mails von X"
+        let a = if s.n.get(a).is_some_and(|w| MAIL.contains(&w.as_str())) {
+            s.at(&["von", "über", "mit", "zu", "zum"], a)? + 1
+        } else {
+            a
+        };
+        let e = (a..end)
+            .find(|i| s.n[*i] == "in" && s.n.get(i + 1).is_some_and(|w| w == "outlook"))
+            .unwrap_or(end);
+        let q = s.part(a, e);
+        return (!q.is_empty()).then_some(Mail::Search(q));
+    }
+    let _ = s.text;
+    None
+}
+
+/// WhatsApp is named in the words, or it is in front (`here`).
+pub fn chat(text: &str, here: bool) -> Option<Chat> {
+    let text = without_lead(text);
+    let s = Said::new(&text);
+    let named = s.at(
+        &["whatsapp", "whatsappnachricht", "whatsappchat", "whatsappnachrichten"],
+        0,
+    );
+    if named.is_none() && !here || s.has(&["mail", "mails"]) {
+        return None;
+    }
+    let end = s.n.len();
+    let skip = [
+        "whatsapp",
+        "whatsappnachricht",
+        "whatsappchat",
+        "eine",
+        "ne",
+        "die",
+        "den",
+        "auf",
+        "per",
+        "über",
+        "bei",
+        "in",
+        "nachricht",
+        "chat",
+        "mit",
+        "von",
+        "an",
+        "neue",
+        "letzte",
+        "letzten",
+        "zum",
+        "mir",
+    ];
+    let name_from = |mut a: usize, e: usize| -> (String, usize) {
+        while a < e && skip.contains(&s.n[a].as_str()) {
+            a += 1;
+        }
+        let mut b = a;
+        while b < e && !skip.contains(&s.n[b].as_str()) && !["dass", "vor", "und"].contains(&s.n[b].as_str()) {
+            b += 1;
+            if s.words[b - 1].ends_with([':', ',']) {
+                break;
+            }
+        }
+        (s.part(a, b), b)
+    };
+    if s.starts(&["lies", "lese", "les"]) || s.starts(&["was"]) && s.has(&["schreibt", "geschrieben"]) {
+        if s.has(&["ungelesene", "ungelesenen", "neuen", "neue"]) && !s.has(&["von"]) {
+            return Some(Chat::Unread);
+        }
+        let from = s.at(&["von"], 0).unwrap_or(0) + 1;
+        let (to, _) = name_from(from, end);
+        return (!to.is_empty()).then_some(Chat::Read(to));
+    }
+    if s.has(&["ungelesene", "ungelesenen", "neue", "neuen"])
+        && s.starts(&["habe", "hab", "welche", "gibt", "neue", "zeig", "zeige"])
+    {
+        return Some(Chat::Unread);
+    }
+    if s.starts(&["öffne", "zeig", "zeige", "geh", "gehe"])
+        && (s.has(&["chat", "whatsappchat"]) || s.has(&["von", "mit"]))
+    {
+        let (to, _) = name_from(1, end);
+        return (!to.is_empty()).then_some(Chat::Open { to, dictate: false });
+    }
+    if s.starts(&["schreib", "schreibe", "schick", "schicke", "sende", "antworte"]) {
+        let (to, mut after) = name_from(1, end);
+        if to.is_empty() || ["mit", "das", "es", "hier"].contains(&norm(&to).as_str()) {
+            return None;
+        }
+        // "schreib Anna auf WhatsApp: …", "… eine WhatsApp, dass …"
+        while after < end && skip.contains(&s.n[after].as_str()) {
+            let stop = s.words[after].ends_with([':', ',']);
+            after += 1;
+            if stop {
+                break;
+            }
+        }
+        let text = s
+            .words
+            .get(after..)
+            .map(|w| w.join(" "))
+            .unwrap_or_default()
+            .trim_matches([' ', ':', ',', '„', '“', '"'])
+            .to_string();
+        if text.is_empty() {
+            return Some(Chat::Open { to, dictate: true });
+        }
+        // Without "WhatsApp" in the words only a clear form counts.
+        if named.is_none()
+            && !s.words[..after].iter().any(|w| w.ends_with([':', ',']))
+            && s.n.get(after).is_none_or(|w| w != "dass")
+        {
+            return None;
+        }
+        return Some(Chat::Write { to, text });
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn some(s: &str) -> Option<String> {
+        Some(s.to_string())
+    }
+    fn new(to: Option<&str>, account: Option<&str>, subject: Option<&str>, about: Option<&str>) -> Option<Mail> {
+        Some(Mail::New {
+            to: to.map(str::to_string),
+            account: account.map(str::to_string),
+            subject: subject.map(str::to_string),
+            body: about.map(|a| Body::About(a.to_string())),
+        })
+    }
+
+    #[test]
+    fn new_mails() {
+        let p = |t: &str| parse(t, false);
+        assert_eq!(p("Schreib eine neue Mail."), new(None, None, None, None));
+        assert_eq!(
+            p("Neue E-Mail an Anna Beispiel"),
+            new(Some("Anna Beispiel"), None, None, None)
+        );
+        assert_eq!(
+            p("Schreib eine Mail an info@example.org vom Konto Firma"),
+            new(Some("info@example.org"), Some("Firma"), None, None)
+        );
+        assert_eq!(
+            p("Schreib eine Mail an Anna von info@example.org mit dem Betreff Termin am Montag"),
+            new(Some("Anna"), Some("info@example.org"), Some("Termin am Montag"), None)
+        );
+        assert_eq!(
+            p("Schreib Anna eine Mail, dass ich morgen später komme."),
+            new(Some("Anna"), None, None, Some("dass ich morgen später komme"))
+        );
+        assert_eq!(
+            p("Bitte schreibe eine E-Mail an info at example punkt org"),
+            new(Some("info@example.org"), None, None, None)
+        );
+    }
+
+    #[test]
+    fn the_account_before_the_recipient() {
+        let want = |body: Option<Body>, subject: Option<&str>| {
+            Some(Mail::New {
+                to: some("info@b.de"),
+                account: some("info@a.de"),
+                subject: subject.map(str::to_string),
+                body,
+            })
+        };
+        for t in [
+            "Schreib eine Mail vom Konto info@a.de an info@b.de, Betreff Termin, Text Hallo, neuer Absatz, bis Montag.",
+            "Schreib vom Konto info@a.de eine Mail an info@b.de, Betreff Termin, Text Hallo, neuer Absatz, bis Montag.",
+            "Schreib eine Mail an info@b.de vom Konto info@a.de, Betreff Termin, Text Hallo, neuer Absatz, bis Montag.",
+            "Schreib eine Mail von info@a.de an info@b.de, Betreff Termin, Text Hallo, neuer Absatz, bis Montag.",
+        ] {
+            assert_eq!(
+                parse(t, false),
+                want(
+                    Some(Body::Text("Hallo, neuer Absatz, bis Montag.".into())),
+                    Some("Termin")
+                ),
+                "{t}"
+            );
+        }
+        for t in [
+            "Neue Mail mit dem Konto info@a.de an info@b.de",
+            "Schreib eine Mail aus dem Konto info@a.de an info@b.de",
+            "Schreib vom Konto info at a punkt de eine Mail an info@b.de",
+        ] {
+            assert_eq!(parse(t, false), want(None, None), "{t}");
+        }
+    }
+
+    #[test]
+    fn the_text_as_said() {
+        assert_eq!(
+            parse(
+                "Öffne Outlook und schreib Anna eine Mail, Betreff Einkauf, Text Hallo, neuer Absatz, bis später.",
+                false
+            ),
+            Some(Mail::New {
+                to: some("Anna"),
+                account: None,
+                subject: some("Einkauf"),
+                body: Some(Body::Text("Hallo, neuer Absatz, bis später.".into()))
+            })
+        );
+        assert_eq!(
+            parse("Antworte Anna: Ich komme gern.", true),
+            Some(Mail::Reply {
+                which: Which::Newest(some("Anna")),
+                all: false,
+                body: Some(Body::Text("Ich komme gern.".into()))
+            })
+        );
+    }
+
+    #[test]
+    fn mails_that_are_there() {
+        let p = |t: &str| parse(t, false);
+        assert_eq!(
+            p("Lösch die Mail von Post Service."),
+            Some(Mail::Delete(Which::Newest(some("Post Service"))))
+        );
+        assert_eq!(p("Lösche diese Mail"), Some(Mail::Delete(Which::This)));
+        assert_eq!(
+            p("Lösche alle Mails von Newsletter Shop"),
+            Some(Mail::DeleteAll("Newsletter Shop".into()))
+        );
+        assert_eq!(p("Lösche alle Mails"), None);
+        assert_eq!(
+            p("Verschiebe die Mail von Anna in den Ordner Rechnungen 2026"),
+            Some(Mail::Move {
+                which: Which::Newest(some("Anna")),
+                folder: "Rechnungen 2026".into(),
+                account: None
+            })
+        );
+        assert_eq!(
+            p("Antworte auf die Mail von Anna, dass es passt"),
+            Some(Mail::Reply {
+                which: Which::Newest(some("Anna")),
+                all: false,
+                body: Some(Body::About("dass es passt".into()))
+            })
+        );
+        assert_eq!(
+            p("Leite die Mail an Tom weiter"),
+            Some(Mail::Forward {
+                which: Which::This,
+                to: some("Tom")
+            })
+        );
+        assert_eq!(p("Lies die letzte Mail vor"), Some(Mail::Read(Which::Newest(None))));
+        assert_eq!(
+            p("Lies mir die Mail von Anna vor"),
+            Some(Mail::Read(Which::Newest(some("Anna"))))
+        );
+        assert_eq!(p("Habe ich neue Mails?"), Some(Mail::Unread(None)));
+        assert_eq!(p("Hol die Mail zurück"), Some(Mail::Back));
+        assert_eq!(
+            p("Markiere die Mail als ungelesen"),
+            Some(Mail::MarkRead(Which::This, false))
+        );
+        assert_eq!(p("Suche Mails von Anna"), Some(Mail::Search("Anna".into())));
+        assert_eq!(
+            p("Häng die Datei rechnung.pdf an"),
+            Some(Mail::Attach("rechnung.pdf".into()))
+        );
+    }
+
+    #[test]
+    fn folders() {
+        let f = |t: &str, name: &str, a: Option<&str>| {
+            assert_eq!(
+                parse(t, false),
+                Some(Mail::Folder {
+                    name: name.into(),
+                    account: a.map(str::to_string)
+                }),
+                "{t}"
+            )
+        };
+        f("Öffne den Posteingang", "Posteingang", None);
+        f("Öffne den Posteingang von Firma", "Posteingang", Some("Firma"));
+        f(
+            "Zeig die Gesendeten Elemente vom Konto Firma",
+            "Gesendeten Elemente",
+            Some("Firma"),
+        );
+        f("Öffne in Outlook den Ordner Rechnungen", "Rechnungen", None);
+        assert_eq!(parse("Öffne den Ordner Downloads", false), None);
+        assert_eq!(
+            parse("Öffne den Ordner Rechnungen", false),
+            None,
+            "a folder on the disk"
+        );
+    }
+
+    #[test]
+    fn in_front_short_words_do() {
+        assert_eq!(parse("Lösch die", true), Some(Mail::Delete(Which::This)));
+        assert_eq!(parse("Lösch die", false), None);
+        assert_eq!(parse("Nächste", true), Some(Mail::Step(1)));
+        assert_eq!(
+            parse("Antworte, dass ich komme", true),
+            Some(Mail::Reply {
+                which: Which::This,
+                all: false,
+                body: Some(Body::About("dass ich komme".into()))
+            })
+        );
+    }
+
+    #[test]
+    fn other_requests_are_left_alone() {
+        for t in [
+            "Öffne Outlook",
+            "Schreib einen Brief",
+            "Lösche die Datei brief.txt",
+            "Suche nach Schuhen",
+            "Was ist eine Mail?",
+            "Schreib Anna auf WhatsApp eine Nachricht",
+            "Lösche den letzten Satz",
+            "Öffne die Einstellungen",
+        ] {
+            assert_eq!(parse(t, false), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn whatsapp() {
+        let w = |t: &str, to: &str, text: &str| {
+            assert_eq!(
+                chat(t, false),
+                Some(Chat::Write {
+                    to: to.into(),
+                    text: text.into()
+                }),
+                "{t}"
+            )
+        };
+        w(
+            "Schreib Anna auf WhatsApp: Ich komme später.",
+            "Anna",
+            "Ich komme später.",
+        );
+        w(
+            "Schreib an Anna Beispiel per WhatsApp, dass ich später komme.",
+            "Anna Beispiel",
+            "dass ich später komme.",
+        );
+        w("Schick Tom eine WhatsApp-Nachricht: Bin da!", "Tom", "Bin da!");
+        assert_eq!(
+            chat("Öffne den WhatsApp-Chat mit Anna", false),
+            Some(Chat::Open {
+                to: "Anna".into(),
+                dictate: false
+            })
+        );
+        assert_eq!(
+            chat("Schreib Anna eine WhatsApp", false),
+            Some(Chat::Open {
+                to: "Anna".into(),
+                dictate: true
+            })
+        );
+        assert_eq!(
+            chat("Lies die letzte WhatsApp von Anna vor", false),
+            Some(Chat::Read("Anna".into()))
+        );
+        assert_eq!(chat("Habe ich neue WhatsApp-Nachrichten?", false), Some(Chat::Unread));
+        assert_eq!(chat("Schreib Anna: Ich komme", false), None);
+        assert_eq!(chat("Öffne WhatsApp", false), None);
+    }
+}

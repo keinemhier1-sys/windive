@@ -235,25 +235,53 @@ pub fn combo(keys: &[u16]) {
 }
 
 pub fn key(vk: u16, times: u32) {
-    for _ in 0..times {
+    let gap = typing_gap();
+    for i in 0..times {
+        if i > 0 {
+            std::thread::sleep(gap);
+        }
         combo(&[vk]);
     }
 }
 
-/// Types `text` as Unicode characters; line breaks go out as Enter, so a
-/// mail body gets real paragraphs.
+/// The pause between typed letters. Windows 11's Notepad loses and repeats
+/// letters that come in one burst ("NNNNNN…" instead of a sentence,
+/// 22.12.2026); Freefall measured that 15 ms are exact there. Other apps
+/// take them faster.
+pub fn typing_gap() -> std::time::Duration {
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow};
+    let mut b = [0u16; 32];
+    // SAFETY: a sized buffer for a plain query.
+    let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut b) };
+    let notepad = String::from_utf16_lossy(&b[..n.max(0) as usize]) == "Notepad";
+    std::time::Duration::from_millis(if notepad { 15 } else { 3 })
+}
+
+/// Types `text` as Unicode characters, one by one; line breaks go out as
+/// Enter, so a mail body gets real paragraphs.
 pub fn type_text(text: &str) {
+    let gap = typing_gap();
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
             combo(&[VK_RETURN]);
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
-        let mut v = Vec::new();
-        for u in line.encode_utf16() {
-            v.push(input(0, u, KEYEVENTF_UNICODE));
-            v.push(input(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+        for c in line.chars() {
+            let mut b = [0u16; 2];
+            // Both halves of an emoji in one go.
+            let v: Vec<INPUT> = c
+                .encode_utf16(&mut b)
+                .iter()
+                .flat_map(|u| {
+                    [
+                        input(0, *u, KEYEVENTF_UNICODE),
+                        input(0, *u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                    ]
+                })
+                .collect();
+            send(&v);
+            std::thread::sleep(gap);
         }
-        send(&v);
     }
 }
 

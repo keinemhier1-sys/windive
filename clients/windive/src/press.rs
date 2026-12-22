@@ -94,7 +94,7 @@ pub fn front_window() -> Option<HWND> {
     None
 }
 
-fn automation() -> Option<IUIAutomation> {
+pub fn automation() -> Option<IUIAutomation> {
     // SAFETY: COM on this thread (already initialised is fine).
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -431,5 +431,29 @@ mod tests {
         assert!(!risky("Speichern"));
         assert!(!risky("Postfach"));
         assert!(!risky("Einstellungen"));
+    }
+}
+
+/// The text right before the cursor in the focused field, where the app
+/// tells (browsers, Notepad, WhatsApp).
+pub fn text_before_caret() -> Option<String> {
+    use windows::Win32::UI::Accessibility::*;
+    let uia = automation()?;
+    // SAFETY: UIA calls on this thread's client; every result is checked.
+    unsafe {
+        let e = uia.GetFocusedElement().ok()?;
+        let p: IUIAutomationTextPattern = e.GetCurrentPatternAs(UIA_TextPatternId).ok()?;
+        let r = p.GetSelection().ok()?.GetElement(0).ok()?.Clone().ok()?;
+        r.MoveEndpointByRange(TextPatternRangeEndpoint_End, &r, TextPatternRangeEndpoint_Start)
+            .ok()?;
+        r.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -60)
+            .ok()?;
+        let t = r.GetText(60).ok()?.to_string();
+        // An empty rich field holds a line break or a filler of its own.
+        Some(if t.trim_matches(['\r', '\n', '\u{fffc}', '\u{feff}']).is_empty() {
+            String::new()
+        } else {
+            t
+        })
     }
 }
