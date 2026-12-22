@@ -70,7 +70,8 @@ def setup():
         os.replace(path + ".part", path)
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-         "--target", LIBS, "numpy", "onnxruntime"],
+         # A folder with packages for another Python is replaced, not kept.
+         "--upgrade", "--target", LIBS, "numpy", "onnxruntime"],
         check=True,
     )
     say("ok")

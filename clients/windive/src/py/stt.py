@@ -14,6 +14,7 @@ serve  loads the model once and answers on stdin/stdout: a 4-byte
        as "Yeah" (19.12.2026); behind the carrier all came out right.
 """
 
+import importlib.machinery
 import os
 import re
 import struct
@@ -36,15 +37,18 @@ def setup():
     libs = paths()
     os.makedirs(libs, exist_ok=True)
     want = [ONNX_ASR]
+    # Built for another Python they are as good as missing.
+    ext = importlib.machinery.EXTENSION_SUFFIXES[0]
+    fit = os.path.isfile(os.path.join(libs, "numpy", "_core", "_multiarray_umath" + ext))
     for mod, pkg in (("numpy", "numpy"), ("onnxruntime", "onnxruntime")):
-        if not os.path.isdir(os.path.join(libs, mod)):
+        if not fit or not os.path.isdir(os.path.join(libs, mod)):
             want.append(pkg)
     if not os.path.isdir(os.path.join(libs, "onnx_asr")) or len(want) > 1:
         # --no-deps: numpy and onnxruntime are the only ones it needs, and the
         # wake word already uses the versions in this folder.
         subprocess.run(
             [sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-             "--no-deps", "--target", libs, *want],
+             "--no-deps", "--upgrade", "--target", libs, *want],
             check=True,
         )
     from freefall.audio import local_speech

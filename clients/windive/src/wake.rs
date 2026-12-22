@@ -81,11 +81,48 @@ pub fn dir() -> Option<PathBuf> {
 /// speech recognition went silent without a word (18.12.2026). A new
 /// Python finds its folder missing, and the setup runs again.
 pub fn libs() -> Option<PathBuf> {
-    let tag = crate::ui::python().as_deref().and_then(python_tag);
-    Some(dir()?.join(tag.map_or_else(|| "libs".to_string(), |t| format!("libs-{t}"))))
+    Some(dir()?.join(tag().map_or_else(|| "libs".to_string(), |t| format!("libs-{t}"))))
 }
 
-/// "cp313" for a Python whose folder holds python313.dll. The newest counts:
+/// The version of the Python Windive runs, asked once: the DLLs beside it
+/// may be left over from another one, older or newer (22.12.2026).
+fn tag() -> Option<String> {
+    static TAG: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| {
+        let python = crate::ui::python()?;
+        asked_tag(&python).or_else(|| python_tag(&python))
+    })
+    .clone()
+}
+
+fn asked_tag(python: &Path) -> Option<String> {
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-c", "import sys; print('cp%d%d' % sys.version_info[:2])"])
+        .stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
+    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && t.starts_with("cp3")).then_some(t)
+}
+
+/// Whether the packages in `libs` were built for this Python: a folder may
+/// carry the right name and hold the wrong ones.
+pub fn libs_fit(libs: &Path) -> bool {
+    tag().is_none_or(|t| built_for(libs, &t))
+}
+
+fn built_for(libs: &Path, tag: &str) -> bool {
+    libs.join("numpy")
+        .join("_core")
+        .join(format!("_multiarray_umath.{tag}-win_amd64.pyd"))
+        .is_file()
+}
+
+/// Without an answer from Python itself: "cp313" for one whose folder holds python313.dll. The newest counts:
 /// an update leaves the DLL of the Python before it in place (19.12.2026).
 pub fn python_tag(python: &Path) -> Option<String> {
     let minor = std::fs::read_dir(python.parent()?).ok()?.flatten().filter_map(|e| {
@@ -98,7 +135,7 @@ pub fn python_tag(python: &Path) -> Option<String> {
 /// Whether the one-time setup has run (for the Python Windive runs).
 pub fn ready() -> bool {
     dir().is_some_and(|d| d.join("models").join("hey_jarvis_v0.1.onnx").is_file())
-        && libs().is_some_and(|l| l.join("onnxruntime").is_dir() && l.join("numpy").is_dir())
+        && libs().is_some_and(|l| l.join("onnxruntime").is_dir() && l.join("numpy").is_dir() && libs_fit(&l))
 }
 
 fn command(python: &Path, dir: &Path, what: &str) -> Command {
@@ -438,6 +475,17 @@ mod python_tag_tests {
         let tag = super::python_tag(&dir.join("python.exe"));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(tag.as_deref(), Some("cp313"));
+    }
+
+    #[test]
+    fn packages_for_another_python_do_not_count() {
+        let dir = std::env::temp_dir().join(format!("windive-libs-{}", std::process::id()));
+        let core = dir.join("numpy").join("_core");
+        std::fs::create_dir_all(&core).unwrap();
+        std::fs::write(core.join("_multiarray_umath.cp313-win_amd64.pyd"), b"").unwrap();
+        let (old, new) = (super::built_for(&dir, "cp312"), super::built_for(&dir, "cp313"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!old && new);
     }
 }
 

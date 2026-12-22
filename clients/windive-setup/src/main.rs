@@ -192,9 +192,11 @@ mod win {
             message(&format!("Konnte nicht entpacken: {e}"), MB_OK | MB_ICONERROR);
             return 1;
         }
-        // The old app and brain go first; the Python stays when it is the
-        // same, tar overwrites it file by file.
+        // The old app, brain and Python go first: two Python versions in one
+        // folder kept the wake word from loading (22.12.2026).
+        close_all_in(&dir);
         let _ = std::fs::remove_dir_all(dir.join("bin"));
+        let _ = std::fs::remove_dir_all(dir.join("brain"));
         let _ = std::fs::create_dir_all(&dir);
         let wait = wait_window();
         let tar = Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))

@@ -35,7 +35,8 @@ fn models_root() -> Option<PathBuf> {
 
 /// Packages and model are on this PC.
 pub fn ready() -> bool {
-    let libs_ok = libs().is_some_and(|l| l.join("onnx_asr").is_dir() && l.join("onnxruntime").is_dir());
+    let libs_ok = libs()
+        .is_some_and(|l| l.join("onnx_asr").is_dir() && l.join("onnxruntime").is_dir() && crate::wake::libs_fit(&l));
     let model_ok = models_root()
         .map(|r| r.join(MODEL_FOLDER).join(ENCODER.0))
         .and_then(|f| f.metadata().ok())
