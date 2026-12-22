@@ -160,6 +160,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.10.1** | WhatsApp tried out for real: text now lands in the chat every time, and Windive only asks about sending once it is really there; "Lies die letzte WhatsApp von …" reads the right message, with sender and time |
 | **0.10.0** | New dictation: flowing, with paragraphs, bold/italic/size, lists and spoken corrections, straight into Word and Outlook; Outlook accounts, folders, delete, move and bring back without clicks; WhatsApp messages; have text rewritten; from Live too. Typing into Windows Notepad no longer loses letters |
 | **0.9.21** | spoken yes/no is understood reliably, in Live too; shut down, restart, sleep by voice |
 | **0.9.20** | A "Ja" written down as "Yeah" counts; folder windows are closed by name ("Schließe den Papierkorb"); "Leere den Papierkorb" asks first and wants a click |

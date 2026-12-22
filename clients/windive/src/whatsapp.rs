@@ -15,7 +15,8 @@ use crate::mail::Chat;
 struct App {
     uia: IUIAutomation,
     root: IUIAutomationElement,
-    pub top: HWND,
+    frame: HWND,
+    page: HWND,
 }
 
 fn wait<T>(ms: u64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
@@ -45,21 +46,48 @@ fn window() -> Option<(HWND, HWND)> {
 }
 
 fn open() -> Res<App> {
-    let (top, page) = match window() {
+    let (frame, page) = match window() {
         Some(h) => h,
         None => {
             crate::ui::open_app("WhatsApp")?;
             wait(15_000, window).ok_or("WhatsApp ging nicht auf.")?
         }
     };
-    crate::desk::to_front(top);
     let uia = crate::press::automation().ok_or("Die Bedienungshilfen von Windows antworten nicht.")?;
     // SAFETY: a live window.
     let root = unsafe { uia.ElementFromHandle(page) }.map_err(|e| e.message())?;
-    Ok(App { uia, root, top })
+    let w = App { uia, root, frame, page };
+    w.front()?;
+    Ok(w)
 }
 
 impl App {
+    /// The page is a window of its own: with only the frame in front, keys
+    /// go nowhere; with neither, they go into someone else's window.
+    fn front(&self) -> Res<()> {
+        if !self.in_front() {
+            crate::desk::to_front(self.frame);
+            crate::desk::to_front(self.page);
+        }
+        if self.in_front() {
+            Ok(())
+        } else {
+            Err("WhatsApp kommt gerade nicht nach vorn. Ich tippe nichts.".into())
+        }
+    }
+
+    fn in_front(&self) -> bool {
+        // SAFETY: plain query.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == self.page }
+    }
+
+    /// Ready for keys: the page in front and the caret in `e`.
+    fn focus(&self, e: &IUIAutomationElement) -> Res<()> {
+        self.front()?;
+        focus(e)?;
+        self.front()
+    }
+
     fn all(&self, kind: UIA_CONTROLTYPE_ID) -> Vec<(String, IUIAutomationElement)> {
         // SAFETY: UIA calls on this thread's client; results are checked.
         unsafe {
@@ -104,6 +132,32 @@ impl App {
             .into_iter()
             .filter(|(n, _)| !n.trim().is_empty())
             .collect()
+    }
+
+    /// The messages in view, oldest first. Their rows stand beside the list
+    /// of chats, over the message field, and only the page's text has the words.
+    fn messages(&self, field: &IUIAutomationElement) -> Vec<Message> {
+        // SAFETY: UIA calls on live elements; results are checked.
+        unsafe {
+            let Some(page) = self.all(UIA_DocumentControlTypeId).into_iter().find_map(|(_, d)| {
+                d.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                    .ok()
+            }) else {
+                return Vec::new();
+            };
+            let Ok(f) = field.CurrentBoundingRectangle() else {
+                return Vec::new();
+            };
+            self.all(UIA_DataItemControlTypeId)
+                .into_iter()
+                .filter(|(_, e)| {
+                    e.CurrentBoundingRectangle()
+                        .is_ok_and(|r| r.right > r.left && (r.left + r.right) / 2 > f.left)
+                })
+                .filter_map(|(_, e)| page.RangeFromChild(&e).and_then(|r| r.GetText(4000)).ok())
+                .filter_map(|t| Message::of(&t.to_string()))
+                .collect()
+        }
     }
 
     /// Opens the chat with `said`; returns the name WhatsApp shows.
@@ -156,12 +210,67 @@ impl App {
     }
 
     fn fill(&self, e: &IUIAutomationElement, t: &str) -> Res<()> {
-        crate::desk::to_front(self.top);
-        focus(e)?;
+        self.focus(e)?;
         act::combo(&[act::VK_CONTROL, b'A' as u16]);
         act::key(0x08, 1);
         act::type_text(t);
         Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Message {
+    from: String,
+    at: String,
+    text: String,
+}
+
+impl Message {
+    /// "Anna:⏎Bin da!⏎16:08⏎", pictures and buttons as U+FFFC.
+    fn of(raw: &str) -> Option<Message> {
+        let is_time = |l: &str| {
+            l.split_once(':').is_some_and(|(h, m)| {
+                (1..=2).contains(&h.len()) && m.len() == 2 && h.chars().chain(m.chars()).all(|c| c.is_ascii_digit())
+            })
+        };
+        let plain = raw.replace('\u{fffc}', "\n").replace('\r', "\n");
+        let mut l: Vec<&str> = plain.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        // Without a sender it is a date or a notice of WhatsApp's.
+        let from = l.first()?.strip_suffix(':')?.to_string();
+        l.remove(0);
+        // The time stands last; one in the message itself stays.
+        let at = l
+            .iter()
+            .rposition(|x| is_time(x))
+            .map(|i| l.remove(i).to_string())
+            .unwrap_or_default();
+        Some(Message {
+            from,
+            at,
+            text: l.join(" "),
+        })
+    }
+
+    fn mine(&self) -> bool {
+        matches!(norm(&self.from).as_str(), "du" | "you")
+    }
+
+    fn spoken(&self, chat: &str) -> String {
+        let who = if self.mine() {
+            format!("Zuletzt von dir an {chat}")
+        } else {
+            format!("Zuletzt von {}", self.from)
+        };
+        let at = if self.at.is_empty() {
+            String::new()
+        } else {
+            format!(" um {}", self.at)
+        };
+        if self.text.is_empty() {
+            format!("{who}{at}: eine Nachricht ohne Text.")
+        } else {
+            format!("{who}{at}: {}", short(&self.text))
+        }
     }
 }
 
@@ -260,17 +369,27 @@ fn typed(e: &IUIAutomationElement) -> String {
     }
 }
 
+/// Whether the field holds the message. WhatsApp turns ":)" into a picture
+/// and breaks lines its own way, so letters count, and nearly all of them.
+fn landed(text: &str, field: &str) -> bool {
+    let bare = |t: &str| -> Vec<char> { t.chars().filter(|c| c.is_alphanumeric()).collect() };
+    let (want, got) = (bare(text), bare(field));
+    if want.is_empty() {
+        return !field.trim().is_empty() && !is_hint(field);
+    }
+    let n = want.len().min(8);
+    got.len() * 10 >= want.len() * 9 && got.len() <= want.len() + 2 && got[..n.min(got.len())] == want[..n]
+}
+
 /// Does it; true when the user should dictate into the chat now.
 pub fn run(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
     let w = open()?;
     match what {
         Chat::Open { to, dictate } => {
             let (n, e) = w.chat(&to)?;
-            focus(&e)?;
+            w.focus(&e)?;
             (c.out)(format!("💬 Chat mit {n}."));
-            // SAFETY: plain query.
-            let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-            return Ok(dictate.then_some(front));
+            return Ok(dictate.then_some(w.page));
         }
         Chat::Write { to, text } => {
             let text = if text.starts_with("dass ") || text.starts_with("ob ") {
@@ -287,44 +406,48 @@ pub fn run(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
                     "Bei {n} steht schon ein angefangener Text im Feld. Den lasse ich stehen."
                 ));
             }
-            focus(&e)?;
+            w.focus(&e)?;
             for (i, l) in text.lines().enumerate() {
                 if i > 0 {
                     act::combo(&[0x10, act::VK_RETURN]);
                 }
                 act::type_text(l);
             }
+            // Asked only about what is really there.
+            if wait(2_000, || landed(&text, &typed(&e)).then_some(())).is_none() {
+                return Err(format!(
+                    "Der Text ist bei {n} nicht richtig im Feld angekommen. Ich sende nichts."
+                ));
+            }
             if !(c.ask)(&format!("Soll ich die WhatsApp an {n} senden?\n{}", short(&text))) {
                 (c.out)(format!("» Nicht gesendet. Der Text steht bei {n} im Feld."));
                 return Ok(None);
             }
             // The question took the focus: back, and still the same chat?
-            crate::desk::to_front(w.top);
+            w.front()?;
             let (now, e) = w.field().ok_or("Der Chat ist nicht mehr offen, nicht gesendet.")?;
             if now != n {
                 return Err(format!("Offen ist jetzt der Chat mit {now}, nicht gesendet."));
             }
-            focus(&e)?;
+            w.focus(&e)?;
+            if !landed(&text, &typed(&e)) {
+                return Err(format!(
+                    "Bei {n} steht inzwischen etwas anderes im Feld, nicht gesendet."
+                ));
+            }
             act::key(act::VK_RETURN, 1);
-            let gone = wait(3_000, || {
-                typed(&e).chars().take(12).ne(text.chars().take(12)).then_some(())
-            });
+            let gone = wait(3_000, || (!landed(&text, &typed(&e))).then_some(()));
             if gone.is_none() {
                 return Err("Der Text steht noch im Feld, er ging wohl nicht raus.".into());
             }
             (c.out)(format!("💬 An {n} gesendet."));
         }
         Chat::Read(from) => {
-            let (n, _) = w.chat(&from)?;
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            let last: Vec<String> = w
-                .rows()
-                .into_iter()
-                .map(|(t, _)| t)
-                .filter(|t| same_person(&n, t) == 0 || t.len() > n.len() + 12)
-                .collect();
-            match last.last() {
-                Some(t) => (c.say)(&format!("Zuletzt im Chat mit {n}: {}", short(t))),
+            let (n, e) = w.chat(&from)?;
+            let l = wait(3_000, || Some(w.messages(&e)).filter(|l| !l.is_empty())).unwrap_or_default();
+            // "von Anna": what she wrote; one's own only if there is nothing else.
+            match l.iter().rev().find(|m| !m.mine()).or(l.last()) {
+                Some(m) => (c.say)(&m.spoken(&n)),
                 None => return Err(format!("Im Chat mit {n} kann ich keine Nachricht lesen.")),
             }
         }
@@ -397,7 +520,7 @@ mod tests {
             if !(who.contains("(Du)") || who == "Du") || !(typed(&e).is_empty() || is_hint(&typed(&e))) {
                 continue;
             }
-            focus(&e).unwrap();
+            w.focus(&e).unwrap();
             act::type_text("Test von Windive");
             std::thread::sleep(std::time::Duration::from_millis(300));
             assert_eq!(typed(&e), "Test von Windive");
@@ -406,5 +529,74 @@ mod tests {
             break;
         }
         let _ = w.look_for(&n);
+    }
+
+    #[test]
+    fn a_message_as_the_page_gives_it() {
+        let m = Message::of("Anna Beispiel:\nBin um\n14:30\nda 🙂\n16:08\n\u{fffc}\n\u{fffc}").unwrap();
+        assert_eq!(
+            m.spoken("Anna Beispiel"),
+            "Zuletzt von Anna Beispiel um 16:08: Bin um 14:30 da 🙂"
+        );
+        let m = Message::of("Du:\nBis gleich!\n16:42\n\u{fffc}").unwrap();
+        assert!(m.mine());
+        assert_eq!(m.spoken("Anna"), "Zuletzt von dir an Anna um 16:42: Bis gleich!");
+        let m = Message::of("Anna:\n\u{fffc}16:09").unwrap();
+        assert_eq!(m.spoken("Anna"), "Zuletzt von Anna um 16:09: eine Nachricht ohne Text.");
+        assert_eq!(Message::of("Heute"), None);
+        assert_eq!(Message::of("\u{fffc}"), None);
+    }
+
+    /// Only counts, prints nobody's words.
+    #[test]
+    #[ignore = "uses WhatsApp on this desktop"]
+    fn reads_the_open_chat() {
+        let w = open().unwrap();
+        let (_, e) = wait(8_000, || w.field()).expect("an open chat");
+        let l = w.messages(&e);
+        println!(
+            "{} messages, {} mine, {} timed",
+            l.len(),
+            l.iter().filter(|m| m.mine()).count(),
+            l.iter().filter(|m| !m.at.is_empty()).count()
+        );
+        assert!(!l.is_empty());
+    }
+
+    #[test]
+    fn the_text_must_have_landed() {
+        let t = "Hallo Anna,\nich komme später. Viele Grüße!";
+        assert!(landed(t, "Hallo Anna,\n\nich komme später. Viele Grüße!\n"));
+        assert!(!landed(t, ""));
+        assert!(!landed(t, "Hallo Anna,"));
+        assert!(!landed(t, "Gib eine Nachricht ein."));
+        assert!(!landed(
+            t,
+            "Hallo Anna, ich komme später. Viele Grüße! Und noch etwas dazu"
+        ));
+        assert!(landed("Bin da :)", "Bin da 🙂"));
+        assert!(landed("👍", "👍"));
+        assert!(!landed("👍", ""));
+        assert!(!landed("👍", "Gib eine Nachricht ein."));
+    }
+
+    /// Types a draft into the chat named in WINDIVE_CHAT and takes it out
+    /// again. Never sends.
+    #[test]
+    #[ignore = "uses WhatsApp on this desktop"]
+    fn a_draft_and_out_again() {
+        let to = std::env::var("WINDIVE_CHAT").unwrap();
+        let w = open().unwrap();
+        let (n, e) = w.look_for(&to).unwrap();
+        assert!(same_person(&to, &n) > 0);
+        assert!(typed(&e).is_empty() || is_hint(&typed(&e)), "a draft of the user's");
+        w.focus(&e).unwrap();
+        let text = "Test von Windive, schöne Grüße!";
+        act::type_text(text);
+        let ok = wait(2_000, || landed(text, &typed(&e)).then_some(())).is_some();
+        w.focus(&e).unwrap();
+        act::combo(&[act::VK_CONTROL, b'A' as u16]);
+        act::key(0x08, 1);
+        assert!(ok);
     }
 }

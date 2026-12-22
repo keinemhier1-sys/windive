@@ -159,6 +159,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.10.1** | WhatsApp im echten Einsatz geprüft: Der Text landet zuverlässig im Chat, und gefragt wird erst, wenn er wirklich dort steht; „Lies die letzte WhatsApp von …“ liest die richtige Nachricht mit Absender und Uhrzeit vor |
 | **0.10.0** | Diktat neu: fließend, mit Absätzen, Fett/Kursiv/Größe, Aufzählung und Korrektur per Sprache, direkt in Word und Outlook; Outlook-Konten, Ordner, Löschen, Verschieben und Zurückholen ohne Klicks; WhatsApp-Nachrichten; Text überarbeiten lassen; auch aus Live heraus. Tippen im Windows-Editor verliert keine Buchstaben mehr |
 | **0.9.21** | gesprochenes Ja/Nein wird zuverlässig verstanden, auch in Live; PC herunterfahren, neu starten, schlafen legen per Sprache |
 | **0.9.20** | Ein als „Yeah“ verstandenes „Ja“ zählt; Ordnerfenster lassen sich beim Namen schließen („Schließe den Papierkorb“); „Leere den Papierkorb“ fragt vorher und braucht einen Klick |
