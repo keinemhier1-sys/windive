@@ -163,7 +163,7 @@ impl App {
     /// Opens the chat with `said`; returns the name WhatsApp shows.
     fn chat(&self, said: &str) -> Res<(String, IUIAutomationElement)> {
         if let Some((n, e)) = self.field()
-            && same_person(said, &n) == 2
+            && (same_person(said, &n) == 4 || sound(said) == sound(&n))
         {
             return Ok((n, e));
         }
@@ -173,20 +173,29 @@ impl App {
     fn look_for(&self, said: &str) -> Res<(String, IUIAutomationElement)> {
         let find = wait(6_000, || self.search_box()).ok_or("Das Suchfeld von WhatsApp ist nicht zu finden.")?;
         let before = self.field().map(|f| f.0);
-        self.fill(&find, said)?;
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let hits = wait(4_000, || {
-            let l: Vec<_> = self
-                .rows()
-                .into_iter()
-                .filter(|(n, _)| same_person(said, n) > 0)
-                .collect();
-            (!l.is_empty()).then_some(l)
-        });
-        let Some(mut hits) = hits else {
+        // Heard, a name may come in pieces ("Sonnen Blumen" for
+        // "Sonnenblumen"): then the search wants it whole, or just its start.
+        let mut hits = Vec::new();
+        for (i, q) in queries(said).iter().enumerate() {
+            self.fill(&find, q)?;
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let found = wait(if i == 0 { 2_500 } else { 1_500 }, || {
+                let l: Vec<_> = self
+                    .rows()
+                    .into_iter()
+                    .filter(|(n, _)| same_person(said, n) > 0)
+                    .collect();
+                (!l.is_empty()).then_some(l)
+            });
+            if let Some(l) = found {
+                hits = l;
+                break;
+            }
+        }
+        if hits.is_empty() {
             self.fill(&find, "")?;
             return Err(format!("In WhatsApp finde ich „{said}“ nicht."));
-        };
+        }
         let best = hits.iter().map(|(n, _)| same_person(said, n)).max().unwrap_or(0);
         hits.retain(|(n, _)| same_person(said, n) == best);
         let row = hits.remove(0).1;
@@ -207,6 +216,32 @@ impl App {
             ));
         }
         self.field().ok_or_else(|| "Der Chat ging nicht auf.".into())
+    }
+
+    /// Asks, and sends what stands in the field of the chat with `n`.
+    fn send(&self, n: &str, text: &str, c: &Ctx) -> Res<bool> {
+        if !(c.ask)(&format!("Soll ich die WhatsApp an {n} senden?\n{}", short(text))) {
+            (c.out)(format!("» Nicht gesendet. Der Text steht bei {n} im Feld."));
+            return Ok(false);
+        }
+        // The question took the focus: back, and still the same chat?
+        self.front()?;
+        let (now, e) = self.field().ok_or("Der Chat ist nicht mehr offen, nicht gesendet.")?;
+        if now != n {
+            return Err(format!("Offen ist jetzt der Chat mit {now}, nicht gesendet."));
+        }
+        self.focus(&e)?;
+        if !landed(text, &typed(&e)) {
+            return Err(format!(
+                "Bei {n} steht inzwischen etwas anderes im Feld, nicht gesendet."
+            ));
+        }
+        act::key(act::VK_RETURN, 1);
+        if wait(3_000, || (!landed(text, &typed(&e))).then_some(())).is_none() {
+            return Err("Der Text steht noch im Feld, er ging wohl nicht raus.".into());
+        }
+        (c.out)(format!("💬 An {n} gesendet."));
+        Ok(true)
     }
 
     fn fill(&self, e: &IUIAutomationElement, t: &str) -> Res<()> {
@@ -328,27 +363,78 @@ fn recipient(field: &str) -> Option<String> {
     None
 }
 
-/// 2: that is the name; 1: every said word is in it; 0: someone else.
-/// `shown` may go on ("Anna Beispiel 14:05"), a longer name may not pass
-/// for a shorter one unasked: the question names the full one.
+/// What to type into the search, one after the other.
+fn queries(said: &str) -> Vec<String> {
+    let n = norm(said);
+    let whole = n.replace(' ', "");
+    let first = n.split(' ').next().unwrap_or_default().to_string();
+    let start: String = whole.chars().take(4).collect();
+    let mut l = vec![said.trim().to_string()];
+    for q in [whole, first, start] {
+        if q.chars().count() >= 3 && !l.iter().any(|x| norm(x) == q) {
+            l.push(q);
+        }
+    }
+    l
+}
+
+/// A name as it sounds: without spaces, and spellings nobody hears alike.
+fn sound(name: &str) -> String {
+    let mut t = norm(name).replace(' ', "");
+    for (a, b) in [
+        ("y", "i"),
+        ("ph", "f"),
+        ("ck", "k"),
+        ("tz", "z"),
+        ("th", "t"),
+        ("ie", "i"),
+        ("ae", "e"),
+        ("ä", "e"),
+        ("oe", "ö"),
+        ("ue", "ü"),
+        ("c", "k"),
+        ("ß", "s"),
+    ] {
+        t = t.replace(a, b);
+    }
+    let mut l: Vec<char> = t.chars().collect();
+    l.dedup();
+    l.into_iter().collect()
+}
+
+/// 4: that is the name; 3: every said word is in it; 2: it sounds the same;
+/// 1: nearly the same; 0: someone else. `shown` may go on ("Anna Beispiel
+/// 14:05"); the question before sending names the full one.
 fn same_person(said: &str, shown: &str) -> u8 {
     let (a, b) = (norm(said), norm(shown));
     if a.is_empty() || b.is_empty() {
         return 0;
     }
     if a == b {
-        return 2;
+        return 4;
     }
     let words: Vec<&str> = b.split(' ').collect();
     let mut at = 0;
-    for w in a.split(' ') {
-        match words[at..].iter().position(|h| *h == w) {
-            // From the front of the name, not somewhere in a message.
-            Some(i) if at + i <= 3 => at += i + 1,
-            _ => return 0,
-        }
+    let all = a.split(' ').all(|w| {
+        // From the front of the name, not somewhere in a message.
+        let i = words[at..].iter().position(|h| *h == w).filter(|i| at + i <= 3);
+        at += i.map_or(0, |i| i + 1);
+        i.is_some()
+    });
+    if all {
+        return 3;
     }
-    1
+    let want = sound(said);
+    let far = (1..=words.len().min(4))
+        .map(|k| crate::dictate::distance(&want, &sound(&words[..k].join(" "))))
+        .min()
+        .unwrap_or(usize::MAX);
+    match far {
+        0 => 2,
+        // Short names differ by one letter and are two people.
+        d if d <= want.chars().count() / 8 => 1,
+        _ => 0,
+    }
 }
 
 /// What the message field holds now.
@@ -419,28 +505,7 @@ pub fn run(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
                     "Der Text ist bei {n} nicht richtig im Feld angekommen. Ich sende nichts."
                 ));
             }
-            if !(c.ask)(&format!("Soll ich die WhatsApp an {n} senden?\n{}", short(&text))) {
-                (c.out)(format!("» Nicht gesendet. Der Text steht bei {n} im Feld."));
-                return Ok(None);
-            }
-            // The question took the focus: back, and still the same chat?
-            w.front()?;
-            let (now, e) = w.field().ok_or("Der Chat ist nicht mehr offen, nicht gesendet.")?;
-            if now != n {
-                return Err(format!("Offen ist jetzt der Chat mit {now}, nicht gesendet."));
-            }
-            w.focus(&e)?;
-            if !landed(&text, &typed(&e)) {
-                return Err(format!(
-                    "Bei {n} steht inzwischen etwas anderes im Feld, nicht gesendet."
-                ));
-            }
-            act::key(act::VK_RETURN, 1);
-            let gone = wait(3_000, || (!landed(&text, &typed(&e))).then_some(()));
-            if gone.is_none() {
-                return Err("Der Text steht noch im Feld, er ging wohl nicht raus.".into());
-            }
-            (c.out)(format!("💬 An {n} gesendet."));
+            w.send(&n, &text, c)?;
         }
         Chat::Read(from) => {
             let (n, e) = w.chat(&from)?;
@@ -470,6 +535,18 @@ pub fn run(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
     Ok(None)
 }
 
+/// "Senden" while dictating into WhatsApp: names the open chat and what
+/// really stands in its field.
+pub fn send_open(c: &Ctx) -> Res<bool> {
+    let w = open()?;
+    let (n, e) = w.field().ok_or("In WhatsApp ist kein Chat offen.")?;
+    let text = typed(&e);
+    if text.is_empty() || is_hint(&text) {
+        return Err(format!("Bei {n} steht nichts im Feld."));
+    }
+    w.send(&n, &text, c)
+}
+
 /// The grey words of an empty field.
 fn is_hint(t: &str) -> bool {
     [
@@ -494,8 +571,8 @@ mod tests {
             Some("Anna Beispiel")
         );
         assert_eq!(recipient("Suchen oder neuen Chat beginnen"), None);
-        assert_eq!(same_person("anna beispiel", "Anna Beispiel"), 2);
-        assert_eq!(same_person("Anna", "Anna Beispiel 14:05"), 1);
+        assert_eq!(same_person("anna beispiel", "Anna Beispiel"), 4);
+        assert_eq!(same_person("Anna", "Anna Beispiel 14:05"), 3);
         assert_eq!(same_person("Anna", "Tom schreibt über den Besuch bei Anna"), 0);
         assert_eq!(same_person("Anna Muster", "Anna Beispiel"), 0);
     }
@@ -529,6 +606,28 @@ mod tests {
             break;
         }
         let _ = w.look_for(&n);
+    }
+
+    #[test]
+    fn names_as_they_are_heard() {
+        assert_eq!(same_person("Sonnen Blumen Kind", "Sonnenblumenkind"), 2);
+        assert_eq!(
+            same_person("Sonnen Blumen Kind", "Sonnenblumenkind 16:42 Bis gleich"),
+            2
+        );
+        assert_eq!(same_person("Sonne Blumen Kind", "Sonnenblumenkind"), 1);
+        assert_eq!(same_person("Sonnenblumenkind", "Sonnen Blumenkind"), 2);
+        assert_eq!(same_person("Mayer Stefan", "Maier Stephan"), 2);
+        assert_eq!(same_person("Anna", "Hanna"), 0);
+        assert_eq!(same_person("Andreas", "Andrea"), 0);
+        assert_eq!(same_person("Andrea", "Andreas"), 0);
+        assert_eq!(same_person("Tom", "Tim"), 0);
+        assert_eq!(same_person("Sonnen Blumen Kind", "Sonntag"), 0);
+        assert_eq!(
+            queries("Sonnen Blumen Kind"),
+            ["Sonnen Blumen Kind", "sonnenblumenkind", "sonnen", "sonn"]
+        );
+        assert_eq!(queries("Tom"), ["Tom"]);
     }
 
     #[test]

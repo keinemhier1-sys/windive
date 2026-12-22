@@ -382,6 +382,14 @@ impl Session {
                 } else if let Sink::Keys(k) = &mut self.sink
                     && k.chat
                 {
+                    if k.stars {
+                        // Sent: whatever is said next is not for this chat.
+                        return Ok(if crate::whatsapp::send_open(c)? {
+                            Next::End
+                        } else {
+                            Next::Go
+                        });
+                    }
                     let text = k.slice(0, k.buf.len() as i32);
                     if (c.ask)(&format!(
                         "Soll ich die Nachricht in {} absenden?\n{}",
@@ -689,7 +697,8 @@ impl Keys {
                 "alacritty",
             ]),
             stars,
-            app,
+            // Its page belongs to "msedgewebview2".
+            app: if stars { "WhatsApp".into() } else { app },
             buf: Vec::new(),
             ahead: String::new(),
             acted: 0,

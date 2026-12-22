@@ -159,6 +159,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.10.3** | WhatsApp findet Namen auch so, wie sie gesprochen klingen („Sonnen Blumen Kind“ ist „Sonnenblumenkind“); „senden“ beim Diktieren nennt den Chat; ein neuer Auftrag mitten im Diktat wird ausgeführt statt mitgeschrieben |
 | **0.10.2** | Startwort und Spracherkennung laufen nach jeder Installation wieder, auch wenn sich das mitgelieferte Python geändert hat |
 | **0.10.1** | WhatsApp im echten Einsatz geprüft: Der Text landet zuverlässig im Chat, und gefragt wird erst, wenn er wirklich dort steht; „Lies die letzte WhatsApp von …“ liest die richtige Nachricht mit Absender und Uhrzeit vor |
 | **0.10.0** | Diktat neu: fließend, mit Absätzen, Fett/Kursiv/Größe, Aufzählung und Korrektur per Sprache, direkt in Word und Outlook; Outlook-Konten, Ordner, Löschen, Verschieben und Zurückholen ohne Klicks; WhatsApp-Nachrichten; Text überarbeiten lassen; auch aus Live heraus. Tippen im Windows-Editor verliert keine Buchstaben mehr |

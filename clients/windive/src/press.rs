@@ -448,6 +448,14 @@ pub fn text_before_caret() -> Option<String> {
             .ok()?;
         r.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -60)
             .ok()?;
+        // Web pages let the range run out of the field into what stands
+        // before it: the names in WhatsApp's list are not the user's text.
+        if let Ok(own) = p.DocumentRange()
+            && r.CompareEndpoints(TextPatternRangeEndpoint_Start, &own, TextPatternRangeEndpoint_Start)
+                .is_ok_and(|c| c < 0)
+        {
+            let _ = r.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &own, TextPatternRangeEndpoint_Start);
+        }
         let t = r.GetText(60).ok()?.to_string();
         // An empty rich field holds a line break or a filler of its own.
         Some(if t.trim_matches(['\r', '\n', '\u{fffc}', '\u{feff}']).is_empty() {

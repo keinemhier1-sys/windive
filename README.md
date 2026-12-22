@@ -160,6 +160,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.10.3** | WhatsApp finds names the way they sound when spoken ("Sonnen Blumen Kind" is "Sonnenblumenkind"); "senden" while dictating names the chat; a new request in the middle of a dictation is carried out, not typed |
 | **0.10.2** | Wake word and local speech recognition keep working after every install, even when the bundled Python has changed |
 | **0.10.1** | WhatsApp tried out for real: text now lands in the chat every time, and Windive only asks about sending once it is really there; "Lies die letzte WhatsApp von …" reads the right message, with sender and time |
 | **0.10.0** | New dictation: flowing, with paragraphs, bold/italic/size, lists and spoken corrections, straight into Word and Outlook; Outlook accounts, folders, delete, move and bring back without clicks; WhatsApp messages; have text rewritten; from Live too. Typing into Windows Notepad no longer loses letters |

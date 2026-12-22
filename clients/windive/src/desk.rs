@@ -183,42 +183,93 @@ fn work(rx: Receiver<Job>) {
     for job in rx {
         match job {
             Job::Do(w, done) => {
-                match wanted(w, &c) {
-                    Ok(Some(s)) => {
-                        out(format!(
-                            "✎ Diktat in {}: einfach sprechen. „Neuer Absatz“, „fett an“, „streich das“, „ersetze … durch …“; \
-                             „Diktat Ende“ hört auf.",
-                            s.place()
-                        ));
-                        session = Some(s);
-                        before = None;
-                        DICTATING.store(true, Relaxed);
-                        ui::dictation_began();
-                    }
-                    Ok(None) => {}
-                    Err(e) => say(&e),
+                if let Some(s) = begin(w, &c) {
+                    session = Some(s);
+                    before = None;
                 }
                 let _ = done.send(());
             }
             Job::Voice(pcm, ended) => {
                 if let Some(s) = session.as_mut() {
-                    let next = spoken(s, pcm, ended, &mut before, &c);
-                    if next == Next::End {
-                        finish(&mut session, &out);
-                    }
+                    let then = spoken(s, pcm, ended, &mut before, &c);
+                    go_on(then, &mut session, &mut before, &c);
                 }
                 WAITING.fetch_sub(1, Relaxed);
             }
             Job::Text(t) => {
                 if let Some(s) = session.as_mut() {
                     before = None;
-                    if one(s, &t, None, &c) == Next::End {
-                        finish(&mut session, &out);
-                    }
+                    let then = one(s, &t, None, &c);
+                    go_on(then, &mut session, &mut before, &c);
                 }
             }
             Job::End => finish(&mut session, &out),
         }
+    }
+}
+
+/// What comes after an utterance: more of the same, the end, or the end
+/// and something else.
+enum Then {
+    Go,
+    End,
+    Do(Wish),
+}
+
+fn go_on(then: Then, session: &mut Option<Session>, before: &mut Option<(Vec<u8>, Instant)>, c: &Ctx) {
+    match then {
+        Then::Go => {}
+        Then::End => finish(session, c.out),
+        Then::Do(w) => {
+            finish(session, c.out);
+            *before = None;
+            *session = begin(w, c);
+        }
+    }
+}
+
+/// Does it; a session when the user should dictate now.
+fn begin(w: Wish, c: &Ctx) -> Option<Session> {
+    match wanted(w, c) {
+        Ok(s) => {
+            let s = s?;
+            (c.out)(format!(
+                "✎ Diktat in {}: einfach sprechen. „Neuer Absatz“, „fett an“, „streich das“, „ersetze … durch …“; \
+                 „Diktat Ende“ hört auf.",
+                s.place()
+            ));
+            DICTATING.store(true, Relaxed);
+            ui::dictation_began();
+            Some(s)
+        }
+        Err(e) => {
+            (c.say)(&e);
+            None
+        }
+    }
+}
+
+/// A request for something else in the middle of a dictation: "Öffne den
+/// WhatsApp-Chat mit Anna" was typed into the open chat as text
+/// (22.12.2026). Only what orders by its first word and names the place;
+/// everything else is the user's text.
+fn aside(text: &str) -> Option<Wish> {
+    let t = dictate::norm(&task::tidy(text));
+    let mut w = t.split(' ');
+    let first = w.next()?;
+    let shows = ["öffne", "zeig", "zeige"].contains(&first);
+    let writes = ["schreib", "schreibe", "schick", "schicke", "sende", "neue"].contains(&first);
+    let reads = ["lies", "lese"].contains(&first);
+    if !(shows || writes || reads) || w.any(|w| w == "sie") {
+        return None;
+    }
+    if t.contains("whatsapp") {
+        return mail::chat(text, false).map(Wish::Chat);
+    }
+    match mail::parse(text, false)? {
+        m @ Mail::New { .. } if writes => Some(Wish::Mail(m)),
+        m @ (Mail::Folder { .. } | Mail::Open(_)) if shows => Some(Wish::Mail(m)),
+        _ => None,
     }
 }
 
@@ -235,16 +286,16 @@ fn finish(s: &mut Option<Session>, out: &dyn Fn(String)) {
     }
 }
 
-fn spoken(s: &mut Session, pcm: Vec<u8>, ended: Instant, before: &mut Option<(Vec<u8>, Instant)>, c: &Ctx) -> Next {
+fn spoken(s: &mut Session, pcm: Vec<u8>, ended: Instant, before: &mut Option<(Vec<u8>, Instant)>, c: &Ctx) -> Then {
     let text = match ui::hear(&pcm, false) {
         Ok(t) => t,
         Err(e) => {
             (c.out)(e);
-            return Next::Go;
+            return Then::Go;
         }
     };
     if !task::plausible_speech(&text) {
-        return Next::Go;
+        return Then::Go;
     }
     // Together with the words right before, when it is cheap: a thinking
     // pause is no full stop, and more words around a word help to hear it.
@@ -268,7 +319,7 @@ fn spoken(s: &mut Session, pcm: Vec<u8>, ended: Instant, before: &mut Option<(Ve
     next
 }
 
-fn one(s: &mut Session, text: &str, whole: Option<&str>, c: &Ctx) -> Next {
+fn one(s: &mut Session, text: &str, whole: Option<&str>, c: &Ctx) -> Then {
     // About the mail itself, not its words.
     if s.is_mail()
         && let Some(m) = mail::parse(text, true)
@@ -278,9 +329,16 @@ fn one(s: &mut Session, text: &str, whole: Option<&str>, c: &Ctx) -> Next {
         if let Err(e) = crate::outlook::run(m, c) {
             (c.say)(&e);
         }
-        return Next::Go;
+        return Then::Go;
     }
-    s.say(text, whole, c)
+    if let Some(w) = aside(text) {
+        (c.out)(format!("> {text}"));
+        return Then::Do(w);
+    }
+    match s.say(text, whole, c) {
+        Next::Go => Then::Go,
+        Next::End => Then::End,
+    }
 }
 
 fn wanted(w: Wish, c: &Ctx) -> Result<Option<Session>, String> {
@@ -388,6 +446,34 @@ pub fn to_front(h: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_request_ends_the_dictation() {
+        for t in [
+            "Öffne den WhatsApp-Chat mit Anna Beispiel.",
+            "Okay, schreib Tom eine WhatsApp.",
+            "Schreib Anna auf WhatsApp: Bin da!",
+            "Lies die letzte WhatsApp von Anna vor.",
+            "Schreib eine neue Mail an Anna.",
+            "Öffne den Posteingang.",
+        ] {
+            assert!(aside(t).is_some(), "{t}");
+        }
+        for t in [
+            "Ich habe dir auf WhatsApp geschrieben.",
+            "Schreiben Sie mir bitte eine Mail.",
+            "Schicken Sie mir das per WhatsApp.",
+            "Schreib mir, wenn du da bist.",
+            "Öffne bitte das Fenster, wenn du heimkommst.",
+            "Lies dir das bitte in Ruhe durch.",
+            "Neue Zeile",
+            "Neuer Absatz",
+            "Löschen",
+            "Senden",
+        ] {
+            assert!(aside(t).is_none(), "{t}");
+        }
+    }
 
     #[test]
     fn letters() {

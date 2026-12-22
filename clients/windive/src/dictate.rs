@@ -475,7 +475,7 @@ fn command(text: &str) -> Option<Vec<Op>> {
         }
         "diktat pause" | "pause diktat" | "diktat pausieren" | "diktat anhalten" => return one(Pause),
         "diktat weiter" | "weiter diktieren" | "diktat fortsetzen" | "weiter mit dem diktat" => return one(Resume),
-        "stopp" | "stop" | "stopp stopp" => return one(End),
+        "stopp" | "stop" | "stopp stopp" | "fertig" | "bin fertig" => return one(End),
         _ => {}
     }
     if crate::quick::is_dictate_off(t) {
@@ -1508,6 +1508,7 @@ mod tests {
             [Heading(1), t("Unser Angebot"), Paragraph, Heading(0)]
         );
         assert_eq!(parse("Diktat Ende."), [End]);
+        assert_eq!(parse("Fertig."), [End]);
         assert_eq!(parse("Danke."), [t("Danke.")], "a dictated thank-you is text");
         assert_eq!(parse("Senden."), [Send]);
     }
