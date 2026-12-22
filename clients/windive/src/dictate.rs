@@ -137,6 +137,33 @@ pub fn parse(text: &str) -> Vec<Op> {
     inline(text)
 }
 
+/// "Schreibe: Na du?" → "Na du?". The order is one with a mark behind it,
+/// or as the first word of all (`fresh`) when nobody is addressed: "Schreib
+/// mir bald" is text.
+pub fn without_order(text: &str, fresh: bool) -> &str {
+    let t = text.trim();
+    let Some(first) = t.split_whitespace().next() else {
+        return t;
+    };
+    if !["schreib", "schreibe", "text", "nachricht"].contains(&norm(first).as_str()) {
+        return t;
+    }
+    let rest = t[first.len()..].trim_start();
+    let marked = first.ends_with([':', '.', ',']);
+    let next = norm(rest.split_whitespace().next().unwrap_or(""));
+    let order = norm(first).starts_with("schreib");
+    let addressed = [
+        "mir", "uns", "ihm", "ihr", "ihnen", "dir", "euch", "doch", "mal", "bitte", "sie", "wir", "ich", "dann",
+        "wann", "wenn", "was", "an", "eine", "einen", "den", "die", "das", "nicht",
+    ]
+    .contains(&next.as_str());
+    if marked && (order || first.ends_with(':')) || fresh && order && !addressed {
+        rest
+    } else {
+        t
+    }
+}
+
 /// Whether the whole utterance is a command (then it is never merged with
 /// the words before it).
 pub fn is_command(text: &str) -> bool {
@@ -1509,6 +1536,13 @@ mod tests {
         );
         assert_eq!(parse("Diktat Ende."), [End]);
         assert_eq!(parse("Fertig."), [End]);
+        assert_eq!(without_order("Schreibe: Na du?", false), "Na du?");
+        assert_eq!(without_order("Schreibe. Na du?", true), "Na du?");
+        assert_eq!(without_order("Schreibe na du", true), "na du");
+        assert_eq!(without_order("Schreibe.", true), "");
+        assert_eq!(without_order("Schreibe na du", false), "Schreibe na du");
+        assert_eq!(without_order("Schreib mir bald.", true), "Schreib mir bald.");
+        assert_eq!(without_order("Nachricht angekommen.", true), "Nachricht angekommen.");
         assert_eq!(parse("Danke."), [t("Danke.")], "a dictated thank-you is text");
         assert_eq!(parse("Senden."), [Send]);
     }

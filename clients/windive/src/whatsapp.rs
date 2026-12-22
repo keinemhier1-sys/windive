@@ -35,13 +35,14 @@ fn wait<T>(ms: u64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
 /// (the frame, the page in it): both are called "WhatsApp", and only the
 /// page has the controls.
 fn window() -> Option<(HWND, HWND)> {
-    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
     use windows::core::w;
     // SAFETY: plain queries by class and title.
     unsafe {
         let page = FindWindowW(w!("Chrome_WidgetWin_1"), w!("WhatsApp")).ok()?;
         let frame = FindWindowW(w!("WinUIDesktopWin32WindowClass"), w!("WhatsApp")).unwrap_or(page);
-        Some((frame, page))
+        // Closed, WhatsApp stays there unseen and has to be opened again.
+        (IsWindowVisible(frame).as_bool() && IsWindowVisible(page).as_bool()).then_some((frame, page))
     }
 }
 
@@ -170,6 +171,27 @@ impl App {
         self.look_for(said)
     }
 
+    /// "an Tom na du Schelm?": the recognizer sets no mark between name
+    /// and text. The longest beginning that is a chat is the name; the rest
+    /// is text when it is clearly more than a surname.
+    fn name_and_text(&self, said: &str) -> Option<(String, String)> {
+        let words: Vec<&str> = said.split_whitespace().collect();
+        if words.len() < 2 || self.field().is_some_and(|f| same_person(said, &f.0) > 1) {
+            return None;
+        }
+        let find = wait(6_000, || self.search_box())?;
+        self.fill(&find, words[0]).ok()?;
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let k = wait(2_000, || {
+            let rows = self.rows();
+            (1..=words.len())
+                .rev()
+                .find(|k| rows.iter().any(|(n, _)| same_person(&words[..*k].join(" "), n) > 1))
+        })?;
+        let _ = self.fill(&find, "");
+        split_said(&words, k)
+    }
+
     fn look_for(&self, said: &str) -> Res<(String, IUIAutomationElement)> {
         let find = wait(6_000, || self.search_box()).ok_or("Das Suchfeld von WhatsApp ist nicht zu finden.")?;
         let before = self.field().map(|f| f.0);
@@ -198,12 +220,26 @@ impl App {
         }
         let best = hits.iter().map(|(n, _)| same_person(said, n)).max().unwrap_or(0);
         hits.retain(|(n, _)| same_person(said, n) == best);
-        let row = hits.remove(0).1;
-        press(&row);
-        let got = wait(4_000, || {
-            self.field()
-                .filter(|(n, _)| same_person(said, n) > 0 || before.as_deref() != Some(n))
-        });
+        // The list may still be moving: a click then lands beside the row,
+        // or on another. Look again and press again.
+        let mut got = None;
+        for turn in 0..3 {
+            if turn > 0 {
+                hits = self.rows();
+                hits.retain(|(n, _)| same_person(said, n) == best);
+            }
+            if hits.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                continue;
+            }
+            press(&hits.remove(0).1);
+            got = wait(1_500, || self.field().filter(|(n, _)| same_person(said, n) > 0));
+            if got.is_some() {
+                break;
+            }
+        }
+        // Another chat than asked for: named below.
+        let got = got.or_else(|| self.field().filter(|(n, _)| before.as_deref() != Some(n)));
         // An empty search shows the whole list again.
         if let Some(f) = self.search_box() {
             let _ = self.fill(&f, "");
@@ -220,7 +256,7 @@ impl App {
 
     /// Asks, and sends what stands in the field of the chat with `n`.
     fn send(&self, n: &str, text: &str, c: &Ctx) -> Res<bool> {
-        if !(c.ask)(&format!("Soll ich die WhatsApp an {n} senden?\n{}", short(text))) {
+        if !(c.ask)(&format!("An {n} senden?\n{}", short(text))) {
             (c.out)(format!("» Nicht gesendet. Der Text steht bei {n} im Feld."));
             return Ok(false);
         }
@@ -363,6 +399,17 @@ fn recipient(field: &str) -> Option<String> {
     None
 }
 
+fn split_said(words: &[&str], k: usize) -> Option<(String, String)> {
+    let rest = words.get(k..).filter(|r| !r.is_empty())?;
+    let small = rest[0].chars().next().is_some_and(char::is_lowercase);
+    if rest.len() < 2 && !small || ["von", "van", "de"].contains(&rest[0]) {
+        return None;
+    }
+    let text = rest.join(" ");
+    let text = [" ?", " !", " .", " ,"].iter().fold(text, |t, m| t.replace(m, &m[1..]));
+    Some((words[..k].join(" "), text))
+}
+
 /// What to type into the search, one after the other.
 fn queries(said: &str) -> Vec<String> {
     let n = norm(said);
@@ -470,6 +517,13 @@ fn landed(text: &str, field: &str) -> bool {
 /// Does it; true when the user should dictate into the chat now.
 pub fn run(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
     let w = open()?;
+    let what = match what {
+        Chat::Open { to, dictate: true } => match w.name_and_text(&to) {
+            Some((to, text)) => Chat::Write { to, text },
+            None => Chat::Open { to, dictate: true },
+        },
+        other => other,
+    };
     match what {
         Chat::Open { to, dictate } => {
             let (n, e) = w.chat(&to)?;
@@ -628,6 +682,19 @@ mod tests {
             ["Sonnen Blumen Kind", "sonnenblumenkind", "sonnen", "sonn"]
         );
         assert_eq!(queries("Tom"), ["Tom"]);
+    }
+
+    #[test]
+    fn name_and_text_without_a_mark() {
+        let s = |t: &str, k| split_said(&t.split(' ').collect::<Vec<_>>(), k);
+        assert_eq!(s("Tom na du Schelm ?", 1), Some(("Tom".into(), "na du Schelm?".into())));
+        assert_eq!(
+            s("Anna Beispiel bin da", 2),
+            Some(("Anna Beispiel".into(), "bin da".into()))
+        );
+        assert_eq!(s("Anna Beispiel", 1), None, "a surname, another Anna");
+        assert_eq!(s("Anna von Beispiel", 1), None);
+        assert_eq!(s("Anna Beispiel", 2), None);
     }
 
     #[test]

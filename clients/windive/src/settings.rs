@@ -197,6 +197,15 @@ pub fn local_stt_on() -> bool {
     read().lines().any(|l| l.trim() == "local_stt=on")
 }
 
+/// The exact speech recognition on the graphics card.
+pub fn exact_stt_on() -> bool {
+    read().lines().any(|l| l.trim() == "exact_stt=on")
+}
+
+pub fn set_exact_stt(on: bool) {
+    set("exact_stt", if on { "on" } else { "off" });
+}
+
 pub fn set_local_stt(on: bool) {
     set("local_stt", if on { "on" } else { "off" });
 }

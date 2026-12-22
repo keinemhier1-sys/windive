@@ -15,6 +15,13 @@ const MODEL_FOLDER: &str = "parakeet-tdt-0.6b-v3-int8";
 const ENCODER: (&str, u64) = ("encoder-model.int8.onnx", 636_386_400);
 /// What the download costs, for the menu.
 pub const SIZE_MB: u32 = 640;
+/// The exact recognition on the graphics card (py/stt.py, EXACT).
+const EXACT: (&str, &str, u64) = (
+    "whisper-large-v3-turbo-windive",
+    "encoder_model_quantized.onnx",
+    369_974_078,
+);
+pub const EXACT_MB: u32 = 890;
 
 /// numpy, onnxruntime and onnx-asr: the wake word's package folder, one per
 /// Python version (wake::libs).
@@ -44,6 +51,13 @@ pub fn ready() -> bool {
     libs_ok && model_ok
 }
 
+/// The exact model is on this PC.
+pub fn exact_ready() -> bool {
+    models_root()
+        .and_then(|r| r.join(EXACT.0).join(EXACT.1).metadata().ok())
+        .is_some_and(|m| m.len() == EXACT.2)
+}
+
 fn command(python: &Path, src: Option<&Path>, what: &str) -> Result<Command, String> {
     let libs = libs().ok_or("kein APPDATA")?;
     let mut cmd = Command::new(python);
@@ -63,7 +77,17 @@ fn command(python: &Path, src: Option<&Path>, what: &str) -> Result<Command, Str
 /// Minutes: call it off the UI thread. `progress` gets percent of the
 /// download.
 pub fn install(python: &Path, src: Option<&Path>, progress: impl Fn(u32)) -> Result<(), String> {
-    let mut child = command(python, src, "setup")?
+    set_up(python, src, "setup", progress)
+}
+
+/// The same for the exact recognition; fails with the reason when the
+/// graphics card cannot do it.
+pub fn install_exact(python: &Path, src: Option<&Path>, progress: impl Fn(u32)) -> Result<(), String> {
+    set_up(python, src, "setup-exact", progress)
+}
+
+fn set_up(python: &Path, src: Option<&Path>, what: &str, progress: impl Fn(u32)) -> Result<(), String> {
+    let mut child = command(python, src, what)?
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -123,8 +147,10 @@ fn start(python: &Path, src: Option<&Path>) -> Result<Server, String> {
         .map(|r| r.join("windive-antwort.wav"))
         .filter(|f| f.is_file() || crate::speak::to_file("Die Antwort ist:", f).is_ok())
         .unwrap_or_default();
+    let exact = crate::settings::exact_stt_on() && exact_ready();
     let mut child = command(python, src, "serve")?
         .arg(carrier)
+        .args(exact.then_some("exact"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -134,7 +160,10 @@ fn start(python: &Path, src: Option<&Path>) -> Result<Server, String> {
     let mut stdout = BufReader::new(child.stdout.take().ok_or("kein stdout")?);
     let mut line = String::new();
     stdout.read_line(&mut line).map_err(|e| e.to_string())?;
-    if line.trim() != "ready" {
+    if exact && line.trim() == "ready" {
+        crate::ui::line("🎙 Die Grafikkarte macht gerade nicht mit, die einfache Spracherkennung hilft aus.".into());
+    }
+    if !line.starts_with("ready") {
         let _ = child.kill();
         return Err("Die Spracherkennung auf diesem PC ließ sich nicht laden.".into());
     }

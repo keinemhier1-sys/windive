@@ -122,6 +122,7 @@ const ID_AI: usize = 40;
 const ID_UPDATES: usize = 31;
 const ID_INSTALL_UPDATE: usize = 32;
 const ID_LOCAL_STT: usize = 33;
+const ID_EXACT_STT: usize = 60;
 /// A newer release on GitHub ("v0.4.0"), found at start.
 static UPDATE: Mutex<Option<String>> = Mutex::new(None);
 const RELEASES: &str = "https://github.com/keinemhier1-sys/windive/releases";
@@ -1426,6 +1427,20 @@ fn tray_menu(main: HWND) {
             ),
             settings::local_stt_on(),
         );
+        if settings::local_stt_on() {
+            item(
+                ID_EXACT_STT,
+                &format!(
+                    "    … genauer, mit der Grafikkarte{}",
+                    if crate::localstt::exact_ready() {
+                        String::new()
+                    } else {
+                        format!(" (einmalig {} MB)", crate::localstt::EXACT_MB)
+                    }
+                ),
+                settings::exact_stt_on(),
+            );
+        }
         item(ID_SETUP, "Einrichtung …", false);
         item(
             ID_UPDATES,
@@ -1611,6 +1626,20 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
         // counted as its correction (19.12.2026).
         crate::speak::stop();
         out("Es läuft gerade nichts.".into());
+        return;
+    }
+    // Without a question a "Nein" is nobody's order; the model would look
+    // for something to refuse (22.12.2026).
+    if text.split_whitespace().count() <= 2 && task::spoken_answer(text).is_some() {
+        out("Es ist gerade keine Frage offen.".into());
+        return;
+    }
+    if crate::mail::cut_off(text) {
+        let q = "An wen? Sag bitte den ganzen Satz noch einmal.";
+        out(format!("» {q}"));
+        if settings::speak_on() {
+            crate::speak::say(q);
+        }
         return;
     }
     let ended = format!("{text}{}", mark.map(String::from).unwrap_or_default());
@@ -3314,6 +3343,43 @@ fn toggle_local_stt(main: HWND) {
     });
 }
 
+/// Menu: the exact recognition on the graphics card on or off.
+fn toggle_exact_stt(main: HWND) {
+    let Some(py) = python() else {
+        append("Freefall-Gehirn nicht gefunden.");
+        return;
+    };
+    let src = brain_src();
+    if settings::exact_stt_on() {
+        settings::set_exact_stt(false);
+        crate::localstt::stop();
+        crate::localstt::warm(py, src);
+        append("Spracherkennung wieder ohne Grafikkarte.");
+        return;
+    }
+    append(&format!(
+        "Richte die genauere Spracherkennung ein: einmalig etwa {} MB, geprüft per Prüfsumme …",
+        crate::localstt::EXACT_MB
+    ));
+    let raw = main.0 as isize;
+    std::thread::spawn(move || {
+        let r = crate::localstt::install_exact(&py, src.as_deref(), |p| {
+            post_box(raw, WM_LINE, format!("… {p} %"));
+        });
+        let text = match r {
+            Ok(()) => {
+                settings::set_exact_stt(true);
+                crate::localstt::stop();
+                crate::localstt::warm(py, src);
+                "🎙 Genauere Spracherkennung: an. Sie läuft auf deiner Grafikkarte, deine Stimme bleibt auf dem PC."
+                    .to_string()
+            }
+            Err(e) => e,
+        };
+        post_box(raw, WM_LINE, text);
+    });
+}
+
 fn ai_name(a: settings::Ai) -> &'static str {
     match a {
         settings::Ai::Fast => "Schnell – Claude Haiku (Standard, günstig)",
@@ -3826,6 +3892,7 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 }
                 ID_UPDATES => settings::set_updates(!settings::updates_on()),
                 ID_LOCAL_STT => toggle_local_stt(h),
+                ID_EXACT_STT => toggle_exact_stt(h),
                 ID_INSTALL_UPDATE => install_update(h),
                 ID_QUIT => {
                     crate::act::let_go_everything();

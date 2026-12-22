@@ -33,6 +33,18 @@ fn barging_in(peak: u32, echo: &[u32]) -> bool {
     peak >= BARGE_PEAK.max(typical * BARGE_OVER_ECHO)
 }
 
+/// An answer said into Windive's own question, through speakers: loud, and
+/// well over the echo of the question. With a headset microphone the
+/// speakers are hardly there (0-4 %), and a quick "Ja" was lost each time
+/// because the microphone waited for the question to end (22.12.2026).
+pub fn answers_over(peak: u32, echo: &[u32]) -> bool {
+    let mut e = echo.to_vec();
+    e.sort_unstable();
+    let high = e.get(e.len() * 9 / 10).copied().unwrap_or(0);
+    peak >= ANSWER_OVER_VOICE.max(high * BARGE_OVER_ECHO)
+}
+const ANSWER_OVER_VOICE: u32 = 10;
+
 struct Player {
     wave: HWAVEOUT,
     // Boxed so header and samples stay put while waveOut reads them.
@@ -190,6 +202,9 @@ pub fn run(
     let mut mic_said = false;
     let mut answer_ear = AnswerEar::default();
     let mut was_asked = false;
+    // The question's own echo, and loud polls in a row over it.
+    let mut asked_echo: Vec<u32> = Vec::new();
+    let mut over = 0u8;
     while !stop.load(Relaxed) {
         let hushed = live_hushed();
         let voice = live_voice();
@@ -197,6 +212,8 @@ pub fn run(
         if asking != was_asked {
             was_asked = asking;
             answer_ear = AnswerEar::default();
+            asked_echo.clear();
+            over = 0;
         }
         if let Some(p) = player.as_mut() {
             if hushed || asking {
@@ -238,7 +255,21 @@ pub fn run(
                 headset_checked = Instant::now();
             }
             if asking {
-                if headset || (Instant::now() >= deaf_until && !crate::speak::speaking()) {
+                let open = headset || (Instant::now() >= deaf_until && !crate::speak::speaking());
+                if !open && !pcm.is_empty() {
+                    let peak = crate::audio::peak_percent(&pcm);
+                    if answers_over(peak, &asked_echo) {
+                        over += 1;
+                    } else {
+                        over = 0;
+                        asked_echo.push(peak);
+                    }
+                    if over >= 2 {
+                        crate::speak::stop();
+                        deaf_until = Instant::now();
+                    }
+                }
+                if open || over > 0 {
                     if let Some(pcm) = answer_ear.push(&pcm, Instant::now()) {
                         answer(pcm);
                     }
@@ -269,6 +300,18 @@ pub fn run(
 mod barge_tests {
     use super::{AnswerEar, barging_in};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_quick_answer_is_heard_over_the_question() {
+        // A headset microphone hears the speakers with 0-4 percent.
+        let echo = [0, 1, 1, 2, 1, 0, 0, 4, 1, 0, 0, 1];
+        assert!(super::answers_over(15, &echo));
+        assert!(!super::answers_over(5, &echo));
+        // A desk microphone hears Windive itself: only a much louder voice.
+        let echo = [20, 25, 30, 22, 28, 31, 24, 26, 29, 27];
+        assert!(!super::answers_over(35, &echo));
+        assert!(super::answers_over(95, &echo));
+    }
 
     #[test]
     fn an_answer_in_live_is_cut_out_of_the_silence() {

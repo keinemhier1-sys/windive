@@ -337,6 +337,14 @@ pub fn parse(text: &str, here: bool) -> Option<Mail> {
     if s.has(&["whatsapp", "sms", "telegram", "signal", "teams"]) {
         return None;
     }
+    // A "Nachricht" goes by WhatsApp (chat below), unless a mail is in front.
+    if !here
+        && s.starts(&["schreib", "schreibe", "schick", "schicke", "sende"])
+        && s.has(&["nachricht"])
+        && !s.has(&["mail", "email", "outlook", "betreff", "konto", "postfach"])
+    {
+        return None;
+    }
     let mail = s.has(&MAIL);
     let end = s.n.len();
     match t {
@@ -631,18 +639,54 @@ pub fn parse(text: &str, here: bool) -> Option<Mail> {
     None
 }
 
+/// "Schreibe eine Nachricht an": the name is missing.
+pub fn cut_off(text: &str) -> bool {
+    let n = norm(&without_lead(text));
+    let w: Vec<&str> = n.split(' ').collect();
+    ["schreib", "schreibe", "schick", "schicke", "sende"].contains(&w[0])
+        && w.last().is_some_and(|l| *l == "an")
+        && w.iter()
+            .any(|x| x.contains("nachricht") || x.contains("mail") || x.contains("whatsapp") || *x == "brief")
+}
+
 /// WhatsApp is named in the words, or it is in front (`here`).
 pub fn chat(text: &str, here: bool) -> Option<Chat> {
-    let text = without_lead(text);
+    let text = without_lead(text)
+        .replace("Whats App", "WhatsApp")
+        .replace("Whatsapp", "WhatsApp")
+        .replace("What's App", "WhatsApp");
+    // "Öffne WhatsApp und schreib Anna …"
+    let first = text
+        .split_once(" und ")
+        .filter(|(a, _)| {
+            let a = norm(a);
+            a.ends_with("whatsapp") && a.split(' ').count() <= 4 && !a.starts_with("schreib")
+        })
+        .map(|(_, b)| b.trim_start_matches("dann ").to_string());
+    let opened = first.is_some();
+    let text = first.unwrap_or(text);
     let s = Said::new(&text);
     let named = s.at(
         &["whatsapp", "whatsappnachricht", "whatsappchat", "whatsappnachrichten"],
         0,
     );
+    let message = s.starts(&["schreib", "schreibe", "schick", "schicke", "sende"])
+        && s.has(&["nachricht"])
+        && !s.has(&[
+            "sms", "telegram", "signal", "teams", "outlook", "betreff", "konto", "postfach",
+        ]);
+    let named = named.or((opened || message).then_some(0));
     if named.is_none() && !here || s.has(&["mail", "mails"]) {
         return None;
     }
     let end = s.n.len();
+    // Cut off in the middle: "Schreibe eine Nachricht an".
+    if s.n
+        .last()
+        .is_some_and(|w| ["an", "von", "mit", "und", "auf", "per"].contains(&w.as_str()))
+    {
+        return None;
+    }
     let skip = [
         "whatsapp",
         "whatsappnachricht",
@@ -720,6 +764,11 @@ pub fn chat(text: &str, here: bool) -> Option<Chat> {
             .trim_matches([' ', ':', ',', '„', '“', '"'])
             .to_string();
         if text.is_empty() {
+            // "an Tom na du?": whatsapp.rs finds where the name ends, and
+            // the mark belongs to the text.
+            let last = s.text.trim_end().chars().last();
+            let mark = last.filter(|c| "?!".contains(*c) && to.contains(' '));
+            let to = to + &mark.map(String::from).unwrap_or_default();
             return Some(Chat::Open { to, dictate: true });
         }
         // Without "WhatsApp" in the words only a clear form counts.
@@ -970,6 +1019,29 @@ mod tests {
             "dass ich später komme.",
         );
         w("Schick Tom eine WhatsApp-Nachricht: Bin da!", "Tom", "Bin da!");
+        w("Schreibe eine Nachricht an Tom: Bin da!", "Tom", "Bin da!");
+        let o = |t: &str, n: &str| {
+            assert_eq!(
+                chat(t, false),
+                Some(Chat::Open {
+                    to: n.into(),
+                    dictate: true
+                }),
+                "{t}"
+            );
+        };
+        o(
+            "Öffne WhatsApp und schreibe eine WhatsApp an Anna Beispiel.",
+            "Anna Beispiel",
+        );
+        o("Geh in WhatsApp und schreib Anna eine Nachricht.", "Anna");
+        o("Schreibe eine Nachricht an Tom.", "Tom");
+        o("Schreibe eine Nachricht an Tom na du ?", "Tom na du?");
+        o("Schreibe eine Whats App an Tom.", "Tom");
+        assert_eq!(chat("Schreibe eine Nachricht an", false), None);
+        assert_eq!(parse("Schreibe eine Nachricht an", false), None);
+        assert!(cut_off("Schreibe eine Nachricht an"));
+        assert!(!cut_off("Schreibe eine Nachricht an Tom") && !cut_off("Mach das Licht an"));
         assert_eq!(
             chat("Öffne den WhatsApp-Chat mit Anna", false),
             Some(Chat::Open {

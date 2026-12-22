@@ -263,6 +263,8 @@ pub struct Ear {
     pub headset: bool,
     pre: Vec<u8>,
     loud: u8,
+    /// The microphone's peaks while Windive read its question.
+    echo: Vec<u32>,
     /// Peaks of the last polls (percent), for the background level.
     peaks: std::collections::VecDeque<u32>,
 }
@@ -313,6 +315,7 @@ impl Ear {
             headset: false,
             pre: Vec::new(),
             loud: 0,
+            echo: Vec::new(),
             peaks: std::collections::VecDeque::new(),
         })
     }
@@ -415,7 +418,11 @@ impl Ear {
 impl Ear {
     /// Conversation mode: the audio so far when speech just began, else None.
     fn follow_start(&mut self, fresh: &[u8]) -> Option<Vec<u8>> {
-        if !self.following() || (crate::speak::speaking() && !(self.answer && self.headset)) {
+        let over_voice = crate::speak::speaking() && !(self.answer && self.headset);
+        if !over_voice {
+            self.echo.clear();
+        }
+        if !self.following() || over_voice && !self.answer {
             self.pre.clear();
             self.loud = 0;
             return None;
@@ -426,13 +433,21 @@ impl Ear {
             self.pre.drain(..cut);
         }
         let follow = FOLLOW_PEAK.max(floor_of(&self.peaks) * (OVER_FLOOR + 1));
-        self.loud = if audio::peak_percent(fresh) >= follow {
-            self.loud.saturating_add(1)
+        let peak = audio::peak_percent(fresh);
+        let speech = if over_voice {
+            crate::voice::answers_over(peak, &self.echo)
         } else {
-            0
+            peak >= follow
         };
+        if over_voice && !speech && !fresh.is_empty() {
+            self.echo.push(peak);
+        }
+        self.loud = if speech { self.loud.saturating_add(1) } else { 0 };
         (self.loud >= 2).then(|| {
             self.loud = 0;
+            if over_voice {
+                crate::speak::stop();
+            }
             std::mem::take(&mut self.pre)
         })
     }

@@ -133,8 +133,20 @@ impl Session {
             (c.out)("Das Dokument ist nicht mehr offen, das Diktat endet.".into());
             return Next::End;
         }
+        // "Schreibe: Na du?" gives an order; only the rest is text.
+        let joins = self.can_join(text);
+        let at = if joins {
+            self.last.as_ref().map(|l| l.start)
+        } else {
+            self.cursor().ok()
+        };
+        let fresh = at.is_none_or(|a| self.before_at(a).trim().is_empty());
+        let text = dictate::without_order(text, fresh && !joins);
+        if text.is_empty() {
+            return Next::Go;
+        }
         let alone = dictate::is_command(text);
-        let whole = joined.filter(|_| self.can_join(text));
+        let whole = joined.filter(|_| joins).map(|w| dictate::without_order(w, fresh));
         (c.out)(format!("✎ {text}"));
         let step = !alone;
         if step && let Sink::Word(d) = &self.sink {
@@ -216,8 +228,18 @@ impl Session {
     fn one(&mut self, op: Op, c: &Ctx) -> Res<Next> {
         match op {
             Op::Text(t) => {
-                let at = self.start()?;
-                let before = self.before_at(at);
+                let mut at = self.start()?;
+                let mut before = self.before_at(at);
+                // "Fragezeichen" after a pause: the recognizer has closed
+                // the sentence already ("Na du.?").
+                if ["?", "!", ".", ",", ":", ";"].contains(&t.trim())
+                    && before.ends_with(['.', ',', '?', '!', ';', ':'])
+                    && at > 0
+                {
+                    self.put(at - 1, at, "")?;
+                    at -= 1;
+                    before = self.before_at(at);
+                }
                 let t = dictate::signature(&before, &t).unwrap_or_else(|| dictate::fit(&before, &t));
                 match &mut self.sink {
                     Sink::Word(d) => {

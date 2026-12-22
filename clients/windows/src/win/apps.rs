@@ -138,6 +138,19 @@ pub fn visible(name: &str) -> bool {
     super::find_target(name).is_ok()
 }
 
+/// The program of a visible window titled exactly `name`.
+fn titled(name: &str) -> Option<String> {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+    let w: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: a NUL-terminated title that outlives the call; plain queries.
+    let h = unsafe {
+        FindWindowW(None, windows::core::PCWSTR(w.as_ptr()))
+            .ok()
+            .filter(|h| IsWindowVisible(*h).as_bool())
+    }?;
+    app_of(h).map(|(_, stem)| stem)
+}
+
 /// Start menu shortcuts whose name contains `name` ("Rechner", "Word").
 fn start_menu_links(name: &str) -> Vec<PathBuf> {
     let want = name.to_lowercase();
@@ -402,6 +415,11 @@ pub fn open(name: &str, wait: Duration) -> Result<String, String> {
         }
         if visible(name) {
             return Ok(name.to_string());
+        }
+        // The same app was in front before, or its program is called
+        // otherwise (WhatsApp.Root): a window with that very title.
+        if let Some(stem) = titled(name) {
+            return Ok(stem);
         }
     }
     Err(format!("„{name}“ wurde gestartet, zeigte aber kein Fenster"))
