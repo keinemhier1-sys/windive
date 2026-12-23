@@ -135,6 +135,42 @@ impl<'a> Said<'a> {
     fn starts(&self, w: &[&str]) -> bool {
         self.n.first().is_some_and(|x| w.contains(&x.as_str()))
     }
+
+    /// Words at `i` that only announce the message: "mit dem Text",
+    /// "folgenden Satz", "und schreib ihr". Where the message begins.
+    fn intro(&self, i: usize) -> Option<usize> {
+        let is = |i: usize, w: &[&str]| self.n.get(i).is_some_and(|x| w.contains(&x.as_str()));
+        if is(i, &["und"]) {
+            if is(i + 1, &["zwar"]) {
+                return Some(i + 2);
+            }
+            if !is(i + 1, &["schreib", "schreibe", "sag", "sage"]) {
+                return None;
+            }
+            let j = i + 2 + usize::from(is(i + 2, &["ihr", "ihm", "ihnen"]));
+            return self.intro(j).or(Some(j));
+        }
+        if is(i, &["folgendes"]) {
+            return Some(i + 1);
+        }
+        let with = is(i, &["mit"]);
+        let mut j = i + usize::from(with);
+        let a = j;
+        while is(j, &["dem", "den", "der", "diesem", "diesen", "dieser"]) {
+            j += 1;
+        }
+        let following = is(j, &["folgendem", "folgenden", "folgender"]);
+        j += usize::from(following);
+        if !is(j, &["text", "inhalt", "wortlaut", "satz", "worten", "nachricht"])
+            || j == a && !with && !is(j, &["text", "inhalt", "wortlaut"])
+        {
+            return None;
+        }
+        // "an Tom, den Text schicke ich morgen" is a message.
+        let marked = i > 0 && self.words[i - 1].ends_with([':', ',']);
+        let clear = with || following || j == a || self.words[j].ends_with(':') || !marked;
+        clear.then_some(j + 1)
+    }
 }
 
 const MAIL: [&str; 7] = [
@@ -716,7 +752,11 @@ pub fn chat(text: &str, here: bool) -> Option<Chat> {
             a += 1;
         }
         let mut b = a;
-        while b < e && !skip.contains(&s.n[b].as_str()) && !["dass", "vor", "und"].contains(&s.n[b].as_str()) {
+        while b < e
+            && !skip.contains(&s.n[b].as_str())
+            && !["dass", "vor", "und"].contains(&s.n[b].as_str())
+            && (b == a || s.intro(b).is_none())
+        {
             b += 1;
             if s.words[b - 1].ends_with([':', ',']) {
                 break;
@@ -749,12 +789,24 @@ pub fn chat(text: &str, here: bool) -> Option<Chat> {
             return None;
         }
         // "schreib Anna auf WhatsApp: …", "… eine WhatsApp, dass …"
-        while after < end && skip.contains(&s.n[after].as_str()) {
-            let stop = s.words[after].ends_with([':', ',']);
-            after += 1;
-            if stop {
+        // Behind a colon everything is the message, behind a comma too,
+        // unless "auf WhatsApp" or "mit dem Text" is still to come.
+        let mut intro = None;
+        while after < end {
+            let before = s.words[after - 1];
+            if before.ends_with(':') {
                 break;
             }
+            intro = s.intro(after);
+            if let Some(i) = intro {
+                after = i;
+                break;
+            }
+            let app = || (after..end.min(after + 3)).any(|i| s.n[i].starts_with("whatsapp"));
+            if !skip.contains(&s.n[after].as_str()) || before.ends_with(',') && !app() {
+                break;
+            }
+            after += 1;
         }
         let text = s
             .words
@@ -773,6 +825,7 @@ pub fn chat(text: &str, here: bool) -> Option<Chat> {
         }
         // Without "WhatsApp" in the words only a clear form counts.
         if named.is_none()
+            && intro.is_none()
             && !s.words[..after].iter().any(|w| w.ends_with([':', ',']))
             && s.n.get(after).is_none_or(|w| w != "dass")
         {
@@ -1020,6 +1073,47 @@ mod tests {
         );
         w("Schick Tom eine WhatsApp-Nachricht: Bin da!", "Tom", "Bin da!");
         w("Schreibe eine Nachricht an Tom: Bin da!", "Tom", "Bin da!");
+        // What only announces the message is not sent (23.12.2026).
+        for t in [
+            "Öffne WhatsApp und schreibe eine Nachricht an Sonnen Blumen Kind mit dem Text ich liebe dich.",
+            "Schreibe eine WhatsApp-Nachricht an Sonnen Blumen Kind mit dem Text: ich liebe dich.",
+            "Schreibe eine Nachricht an Sonnen Blumen Kind, mit dem Text, ich liebe dich.",
+            "Schreibe eine Nachricht an Sonnen Blumen Kind mit folgendem Text: „ich liebe dich.“",
+            "Schreibe eine Nachricht an Sonnen Blumen Kind mit den folgenden Worten ich liebe dich.",
+            "Schreibe eine Nachricht an Sonnen Blumen Kind mit der Nachricht ich liebe dich.",
+            "Schreibe eine Nachricht an Sonnen Blumen Kind Text ich liebe dich.",
+            "Schreibe eine Nachricht an Sonnen Blumen Kind und schreib ihr ich liebe dich.",
+            "Schick Sonnen Blumen Kind eine WhatsApp mit dem Inhalt ich liebe dich.",
+            "Schreib Sonnen Blumen Kind auf WhatsApp folgendes: ich liebe dich.",
+        ] {
+            w(t, "Sonnen Blumen Kind", "ich liebe dich.");
+        }
+        w(
+            "Schreib Tom eine WhatsApp mit dem Inhalt, dass ich später komme.",
+            "Tom",
+            "dass ich später komme.",
+        );
+        // The same words inside the message stay.
+        w(
+            "Schreib Tom auf WhatsApp: Mit dem Text bin ich fertig.",
+            "Tom",
+            "Mit dem Text bin ich fertig.",
+        );
+        w(
+            "Schreibe eine Nachricht an Tom, den Text schicke ich morgen.",
+            "Tom",
+            "den Text schicke ich morgen.",
+        );
+        w(
+            "Schreibe eine Nachricht an Tom: In einer Stunde.",
+            "Tom",
+            "In einer Stunde.",
+        );
+        w(
+            "Schreibe eine Nachricht an Tom, die Kinder sind da.",
+            "Tom",
+            "die Kinder sind da.",
+        );
         let o = |t: &str, n: &str| {
             assert_eq!(
                 chat(t, false),
@@ -1036,6 +1130,7 @@ mod tests {
         );
         o("Geh in WhatsApp und schreib Anna eine Nachricht.", "Anna");
         o("Schreibe eine Nachricht an Tom.", "Tom");
+        o("Schreibe eine Nachricht an Tom mit dem Text", "Tom");
         o("Schreibe eine Nachricht an Tom na du ?", "Tom na du?");
         o("Schreibe eine Whats App an Tom.", "Tom");
         assert_eq!(chat("Schreibe eine Nachricht an", false), None);

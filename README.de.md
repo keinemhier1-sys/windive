@@ -159,6 +159,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.10.5** | „Schreibe eine Nachricht an Anna mit dem Text …“ sendet nur noch den Text selbst, ohne „dem Text“ davor; ebenso bei „mit folgenden Worten“, „und schreib ihr“ und „folgendes“; nach „an Anna:“ geht kein erstes Wort mehr verloren |
 | **0.10.4** | Genauere Spracherkennung auf der Grafikkarte (Menü, offline, etwa eine halbe Sekunde je Satz); ein schnelles „Ja“ oder „Nein“ zählt schon, während die Frage vorgelesen wird; „Schreibe eine Nachricht an Anna, bin gleich da“ in einem Satz; „Schreibe: …“ und „Fragezeichen“ im Diktat richtig verstanden |
 | **0.10.3** | WhatsApp findet Namen auch so, wie sie gesprochen klingen („Sonnen Blumen Kind“ ist „Sonnenblumenkind“); „senden“ beim Diktieren nennt den Chat; ein neuer Auftrag mitten im Diktat wird ausgeführt statt mitgeschrieben |
 | **0.10.2** | Startwort und Spracherkennung laufen nach jeder Installation wieder, auch wenn sich das mitgelieferte Python geändert hat |
