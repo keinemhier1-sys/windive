@@ -75,6 +75,7 @@ pub fn end() {
 
 /// What `text` asks for here, if anything.
 pub fn wish(text: &str) -> Option<Wish> {
+    let text = &mail::whats(text);
     if crate::quick::parse(text) == Some(crate::quick::Quick::DictateOn) {
         return Some(Wish::Dictate);
     }
@@ -84,6 +85,9 @@ pub fn wish(text: &str) -> Option<Wish> {
     let front = crate::press::front_window();
     let app = front.map(app_of).unwrap_or_default().to_lowercase();
     let whatsapp = app.contains("whatsapp") || front.is_some_and(|h| title_of(h) == "WhatsApp");
+    // "Ja, senden" right after a message was left in its field.
+    let whatsapp = whatsapp
+        || app != "outlook" && dictate::message_order(text) == Some(dictate::Op::Send) && crate::whatsapp::recent();
     mail::chat(text, whatsapp)
         .map(Wish::Chat)
         .or_else(|| mail::parse(text, app == "outlook").map(Wish::Mail))
@@ -258,6 +262,7 @@ fn begin(w: Wish, c: &Ctx) -> Option<Session> {
 /// (22.12.2026). Only what orders by its first word and names the place;
 /// everything else is the user's text.
 fn aside(text: &str) -> Option<Wish> {
+    let text = &mail::whats(text);
     let t = dictate::norm(&task::tidy(text));
     let mut w = t.split(' ');
     let first = w.next()?;
@@ -278,7 +283,10 @@ fn aside(text: &str) -> Option<Wish> {
 }
 
 fn finish(s: &mut Option<Session>, out: &dyn Fn(String)) {
-    if s.take().is_some() {
+    if let Some(s) = s.take() {
+        if let Some(t) = s.chat_text() {
+            crate::whatsapp::left(t);
+        }
         DICTATING.store(false, Relaxed);
         // SAFETY: plain system sound.
         unsafe {

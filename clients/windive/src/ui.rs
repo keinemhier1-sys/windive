@@ -1485,7 +1485,7 @@ fn submit() {
     // A question of the dictation or of Live: no task runs that would take
     // the answer ("Ja" became a task of its own, 22.12.2026).
     if let Some(q) = question()
-        && (crate::desk::dictating() || live_running())
+        && (crate::desk::dictating() || live_running() || !state().busy)
     {
         let out = |l: String| append(&l);
         let answered = answer_question(q, &text, &out) || (task::is_stop(&text) && answer_question(q, "nein", &out));
@@ -1628,6 +1628,7 @@ fn trash_file(text: &str, mode: Mode, out: &dyn Fn(String)) -> bool {
 fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(String)) {
     // Tidied words have lost their last mark; a mail or letter keeps it.
     let mark = text.trim().chars().last().filter(|c| ".!?".contains(*c));
+    let text_said = text;
     let text = &task::chrome_not_chrom(&task::tidy(text));
     if task::is_stop(text) {
         // "Stopp" went to the model as a task, and the next request then
@@ -1658,6 +1659,12 @@ fn run_task(text: &str, mode: Mode, mut target: Option<String>, out: &dyn Fn(Str
             companion::set_mood(Mood::Acting);
             crate::desk::run(w);
         }
+        return;
+    }
+    // "Ja, senden" to a question that is gone: the model typed "Ja" into the
+    // chat of whatever app was in front (23.12.2026).
+    if task::only_answers(text_said) {
+        out("» Es ist gerade keine Frage offen. Sag bitte den ganzen Auftrag.".into());
         return;
     }
     if let Some(q) = crate::quick::parse(text)
@@ -2879,7 +2886,11 @@ fn confirm(r: &freefall_client_core::protocol::ConfirmRequest) -> bool {
     // In Live too: voice.rs takes the microphone and the voice from the
     // agent while the question is open. The answer counted only as a click
     // there, and a spoken "Ja" went to the agent instead (19.12.2026).
-    *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question { asked, click });
+    *QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(Question {
+        asked,
+        sends: own && question.ends_with(" senden?"),
+        click,
+    });
     if settings::speak_on() {
         crate::speak::say(&match click {
             Some(why) => format!("{question} {why} Bitte klick im Fenster."),
@@ -2984,6 +2995,8 @@ pub fn open_app(name: &str) -> Result<(), String> {
 #[derive(Clone, Copy, PartialEq)]
 struct Question {
     asked: Instant,
+    /// "An Anna senden?": "Ja, senden" and "abschicken" are a yes too.
+    sends: bool,
     /// Why only a click on "Ja" counts.
     click: Option<&'static str>,
 }
@@ -2996,7 +3009,8 @@ fn question() -> Option<Question> {
 
 /// Words said or typed while `q` is open. True when they were its answer.
 fn answer_question(q: Question, text: &str, out: &dyn Fn(String)) -> bool {
-    let Some(yes) = task::spoken_answer(text) else {
+    let sends = q.sends && crate::dictate::message_order(text) == Some(crate::dictate::Op::Send);
+    let Some(yes) = task::spoken_answer(text).or(sends.then_some(true)) else {
         return false;
     };
     if yes && let Some(why) = q.click {
@@ -3594,12 +3608,15 @@ fn submit_voice(pcm: Vec<u8>, heard_freely: bool) {
     if live_running() {
         return; // the live session hears the microphone itself
     }
+    // An open question gets the words, whoever asked it. One asked right
+    // after a dictation, with no task running, did not: "Ja" was a request
+    // of its own (23.12.2026).
+    if question().is_some() && !state().busy {
+        live_answer(pcm, state().main);
+        return;
+    }
     if crate::desk::dictating() {
-        if question().is_some() {
-            live_answer(pcm, state().main);
-        } else {
-            crate::desk::voice(pcm);
-        }
+        crate::desk::voice(pcm);
         return;
     }
     let (busy, mode, target, main) = {

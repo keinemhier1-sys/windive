@@ -12,6 +12,23 @@ use crate::dictate::norm;
 use crate::dictation::{Ctx, short};
 use crate::mail::Chat;
 
+/// What Windive itself wrote into a field and did not send: a new message
+/// takes its place without asking.
+static LEFT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// When Windive last did something here.
+static USED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+pub fn left(text: String) {
+    *LEFT.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
+}
+
+/// Within the last minutes: then "senden" means the message here.
+pub fn recent() -> bool {
+    USED.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(300))
+}
+
 struct App {
     uia: IUIAutomation,
     root: IUIAutomationElement,
@@ -258,6 +275,7 @@ impl App {
     fn send(&self, n: &str, text: &str, c: &Ctx) -> Res<bool> {
         if !(c.ask)(&format!("An {n} senden?\n{}", short(text))) {
             (c.out)(format!("» Nicht gesendet. Der Text steht bei {n} im Feld."));
+            left(text.to_string());
             return Ok(false);
         }
         // The question took the focus: back, and still the same chat?
@@ -278,6 +296,16 @@ impl App {
         }
         (c.out)(format!("💬 An {n} gesendet."));
         Ok(true)
+    }
+
+    /// Empties the message field `e` of the chat with `n`.
+    fn clear(&self, n: &str, e: &IUIAutomationElement) -> Res<()> {
+        let empty = || typed(e).is_empty() || is_hint(&typed(e));
+        if empty() {
+            return Ok(());
+        }
+        self.fill(e, "")?;
+        wait(1_500, || empty().then_some(())).ok_or(format!("Der Text bei {n} ließ sich nicht löschen."))
     }
 
     fn fill(&self, e: &IUIAutomationElement, t: &str) -> Res<()> {
@@ -502,6 +530,20 @@ fn typed(e: &IUIAutomationElement) -> String {
     }
 }
 
+/// The same once it stands still: the last words may still be on their way
+/// into the field. Empty for the grey hint.
+fn settled(e: &IUIAutomationElement) -> String {
+    let mut text = typed(e);
+    let _ = wait(3_000, || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let now = typed(e);
+        let still = now == text;
+        text = now;
+        still.then_some(())
+    });
+    if is_hint(&text) { String::new() } else { text }
+}
+
 /// Whether the field holds the message. WhatsApp turns ":)" into a picture
 /// and breaks lines its own way, so letters count, and nearly all of them.
 fn landed(text: &str, field: &str) -> bool {
@@ -516,7 +558,17 @@ fn landed(text: &str, field: &str) -> bool {
 
 /// Does it; true when the user should dictate into the chat now.
 pub fn run(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
+    let r = run_it(what, c);
+    *USED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    r
+}
+
+fn run_it(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
     let w = open()?;
+    let there = |to: Option<String>| match to {
+        Some(to) => w.chat(&to),
+        None => w.field().ok_or("In WhatsApp ist kein Chat offen.".into()),
+    };
     let what = match what {
         Chat::Open { to, dictate: true } => match w.name_and_text(&to) {
             Some((to, text)) => Chat::Write { to, text },
@@ -541,10 +593,23 @@ pub fn run(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
                 crate::dictate::capital(&text)
             };
             let (n, e) = w.chat(&to)?;
-            if !typed(&e).is_empty() && !is_hint(&typed(&e)) {
-                return Err(format!(
-                    "Bei {n} steht schon ein angefangener Text im Feld. Den lasse ich stehen."
-                ));
+            let before = settled(&e);
+            if landed(&text, &before) {
+                w.send(&n, &before, c)?;
+                return Ok(None);
+            }
+            if !before.is_empty() {
+                let own = LEFT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if !own.is_some_and(|t| landed(&t, &before))
+                    && !(c.ask)(&format!(
+                        "Bei {n} steht noch etwas im Feld. Soll ich es ersetzen?\n{}",
+                        short(&before)
+                    ))
+                {
+                    (c.out)(format!("» Den Text bei {n} lasse ich stehen."));
+                    return Ok(None);
+                }
+                w.clear(&n, &e)?;
             }
             w.focus(&e)?;
             for (i, l) in text.lines().enumerate() {
@@ -560,6 +625,25 @@ pub fn run(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
                 ));
             }
             w.send(&n, &text, c)?;
+        }
+        Chat::Send(to) => {
+            let named = to.is_some();
+            let (n, e) = there(to)?;
+            let text = settled(&e);
+            if text.is_empty() {
+                if !named {
+                    return Err(format!("Bei {n} steht nichts im Feld."));
+                }
+                w.focus(&e)?;
+                (c.say)(&format!("Bei {n} steht noch nichts im Feld. Was soll ich schreiben?"));
+                return Ok(Some(w.page));
+            }
+            w.send(&n, &text, c)?;
+        }
+        Chat::Clear(to) => {
+            let (n, e) = there(to)?;
+            w.clear(&n, &e)?;
+            (c.out)(format!("🗑 Der Text bei {n} ist gelöscht."));
         }
         Chat::Read(from) => {
             let (n, e) = w.chat(&from)?;
@@ -594,16 +678,8 @@ pub fn run(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
 pub fn send_open(c: &Ctx) -> Res<bool> {
     let w = open()?;
     let (n, e) = w.field().ok_or("In WhatsApp ist kein Chat offen.")?;
-    // The last words may still be on their way into the field.
-    let mut text = typed(&e);
-    let _ = wait(3_000, || {
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        let now = typed(&e);
-        let still = now == text;
-        text = now;
-        still.then_some(())
-    });
-    if text.is_empty() || is_hint(&text) {
+    let text = settled(&e);
+    if text.is_empty() {
         return Err(format!("Bei {n} steht nichts im Feld."));
     }
     w.send(&n, &text, c)
@@ -613,12 +689,7 @@ pub fn send_open(c: &Ctx) -> Res<bool> {
 pub fn clear_open() -> Res<()> {
     let w = open()?;
     let (n, e) = w.field().ok_or("In WhatsApp ist kein Chat offen.")?;
-    let empty = || typed(&e).is_empty() || is_hint(&typed(&e));
-    if empty() {
-        return Ok(());
-    }
-    w.fill(&e, "")?;
-    wait(1_500, || empty().then_some(())).ok_or(format!("Der Text bei {n} ließ sich nicht löschen."))
+    w.clear(&n, &e)
 }
 
 /// What stands in the message field of the open chat.
@@ -775,6 +846,77 @@ mod tests {
 
     /// Types a draft into the chat named in WINDIVE_CHAT and takes it out
     /// again. Never sends.
+    /// A message over one that still stands there, and sending what stands
+    /// there. "… senden?" is always answered with no; the user's draft in the
+    /// chat of WINDIVE_CHAT is put back at the end.
+    #[test]
+    #[ignore = "uses WhatsApp on this desktop"]
+    fn a_message_over_a_draft() {
+        crate::com::init();
+        let to = std::env::var("WINDIVE_CHAT").unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let replace = std::cell::Cell::new(false);
+        let c = Ctx {
+            out: &|s| println!("{s}"),
+            say: &|s| println!("» {s}"),
+            ask: &|q| {
+                println!("? {q}");
+                asked.borrow_mut().push(q.lines().next().unwrap_or("").to_string());
+                q.contains("Soll ich es ersetzen?") && replace.get()
+            },
+            think: &|_| Err("no model".into()),
+        };
+        let say = |t: String| {
+            println!("> {t}");
+            let what = crate::mail::chat(&t, false).unwrap();
+            let r = run(what, &c).unwrap();
+            (r.is_some(), draft().unwrap())
+        };
+        run(
+            Chat::Open {
+                to: to.clone(),
+                dictate: false,
+            },
+            &c,
+        )
+        .unwrap();
+        let users = draft().unwrap();
+        clear_open().unwrap();
+        left("etwas anderes".into());
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let write = |t: &str| format!("Schreibe eine WhatsApp-Nachricht an {to} mit dem Text {t}");
+            let send = format!("Sende die Nachricht in WhatsApp an {to} ab.");
+            // Nothing there yet: now dictate.
+            assert_eq!(say(send.clone()), (true, String::new()));
+            assert!(asked.borrow().is_empty());
+            // Somebody else's words: asked, no and yes.
+            let e = open().unwrap().field().unwrap().1;
+            open().unwrap().focus(&e).unwrap();
+            act::type_text("Ein alter Text.");
+            assert_eq!(say(write("Erster Versuch.")).1, "Ein alter Text.");
+            replace.set(true);
+            assert_eq!(say(write("Erster Versuch.")).1, "Erster Versuch.");
+            // Its own unsent words: replaced without asking.
+            replace.set(false);
+            assert_eq!(say(write("Zweiter Versuch.")).1, "Zweiter Versuch.");
+            assert_eq!(say(write("Zweiter Versuch.")).1, "Zweiter Versuch.");
+            assert_eq!(say(send), (false, "Zweiter Versuch.".into()));
+            assert_eq!(say(format!("Lösche die Nachricht an {to}.")).1, "");
+            assert!(recent());
+        }));
+        clear_open().unwrap();
+        if !users.is_empty() {
+            let w = open().unwrap();
+            w.focus(&w.field().unwrap().1).unwrap();
+            act::type_text(&users);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(draft().unwrap(), users, "the user's draft is back");
+        println!("{:#?}", asked.borrow());
+        r.unwrap();
+        assert_eq!(asked.borrow().len(), 6);
+    }
+
     /// Shows what stands in the open chat of WINDIVE_CHAT; with
     /// WINDIVE_CLEAR=1 it goes. Nothing is sent.
     #[test]

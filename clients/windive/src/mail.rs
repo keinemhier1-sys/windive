@@ -74,6 +74,10 @@ pub enum Chat {
         to: String,
         text: String,
     },
+    /// Send what already stands in the field, of this chat or the open one.
+    Send(Option<String>),
+    /// Empty the field.
+    Clear(Option<String>),
     /// Open the chat; `dictate`: and write there.
     Open {
         to: String,
@@ -685,12 +689,58 @@ pub fn cut_off(text: &str) -> bool {
             .any(|x| x.contains("nachricht") || x.contains("mail") || x.contains("whatsapp") || *x == "brief")
 }
 
+/// "Whats App", "Watson App", "Wats-App-Nachricht": as the recognizer hears
+/// "WhatsApp".
+pub fn whats(text: &str) -> String {
+    const FIRST: [&str; 7] = ["whats", "what s", "watson", "watsons", "watts", "wats", "whatts"];
+    const WHOLE: [&str; 5] = ["whatsapp", "watsapp", "whatsap", "watsap", "vatsapp"];
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    // What follows "app" stays: "-Nachricht", ":".
+    let rest = |w: &str| {
+        let low = w.to_ascii_lowercase();
+        let at = low.find("app").map(|a| a + 3).or_else(|| low.find("ap").map(|a| a + 2));
+        at.map_or("", |a| &w[a..]).to_string()
+    };
+    while i < words.len() {
+        let n = norm(words[i]);
+        let next = words.get(i + 1).map(|w| norm(w)).unwrap_or_default();
+        let glued = FIRST.iter().any(|f| n.starts_with(&format!("{f} app")));
+        if FIRST.contains(&n.as_str()) && next.split(' ').next() == Some("app") {
+            out.push(format!("WhatsApp{}", rest(words[i + 1])));
+            i += 2;
+            continue;
+        }
+        if glued || WHOLE.contains(&n.split(' ').next().unwrap_or("")) {
+            out.push(format!("WhatsApp{}", rest(words[i])));
+        } else {
+            out.push(words[i].to_string());
+        }
+        i += 1;
+    }
+    out.join(" ")
+}
+
 /// WhatsApp is named in the words, or it is in front (`here`).
 pub fn chat(text: &str, here: bool) -> Option<Chat> {
-    let text = without_lead(text)
-        .replace("Whats App", "WhatsApp")
-        .replace("Whatsapp", "WhatsApp")
-        .replace("What's App", "WhatsApp");
+    let text = whats(&without_lead(text));
+    // "Sende die Nachricht in WhatsApp an Tom ab" became a new message with
+    // the text "ab" (23.12.2026).
+    let n = norm(&text);
+    let mails = ["mail", "mails", "email", "outlook", "konto"];
+    if !n.split(' ').any(|w| mails.contains(&w))
+        && let Some((order, to)) = crate::dictate::message_order_to(&text)
+        && (here || to.is_some() || n.contains("whatsapp"))
+    {
+        let to = to.map(|t| t.split(' ').map(crate::dictate::capital).collect::<Vec<_>>().join(" "));
+        if order == crate::dictate::Op::Send {
+            return Some(Chat::Send(to));
+        }
+        if ["lösch", "verw", "entfern"].iter().any(|v| n.contains(v)) {
+            return Some(Chat::Clear(to));
+        }
+    }
     // "Öffne WhatsApp und schreib Anna …"
     let first = text
         .split_once(" und ")
@@ -1130,6 +1180,32 @@ mod tests {
         );
         o("Geh in WhatsApp und schreib Anna eine Nachricht.", "Anna");
         o("Schreibe eine Nachricht an Tom.", "Tom");
+        let send = |t: &str, here, to: Option<&str>| {
+            assert_eq!(chat(t, here), Some(Chat::Send(to.map(str::to_string))), "{t}");
+        };
+        send("Sende die Nachricht in WhatsApp an Tom ab.", false, Some("Tom"));
+        send(
+            "Schick die Nachricht an Anna Beispiel ab.",
+            false,
+            Some("Anna Beispiel"),
+        );
+        send("Ja, senden.", true, None);
+        assert_eq!(chat("Ja, senden.", false), None);
+        assert_eq!(chat("Sende die Mail an Tom ab.", false), None);
+        assert_eq!(
+            chat("Lösche die Nachricht an Tom.", false),
+            Some(Chat::Clear(Some("Tom".into())))
+        );
+        w(
+            "Schreibe eine Watson App Nachricht an Tom mit dem Text Hey du Vogel, aufstehen!",
+            "Tom",
+            "Hey du Vogel, aufstehen!",
+        );
+        assert_eq!(
+            whats("Eine Whats-App-Nachricht, What's App: ja"),
+            "Eine WhatsApp-Nachricht, WhatsApp: ja"
+        );
+        assert_eq!(whats("Was hat Watson gesagt?"), "Was hat Watson gesagt?");
         o("Schreibe eine Nachricht an Tom mit dem Text", "Tom");
         o("Schreibe eine Nachricht an Tom na du ?", "Tom na du?");
         o("Schreibe eine Whats App an Tom.", "Tom");

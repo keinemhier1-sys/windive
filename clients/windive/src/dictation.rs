@@ -81,6 +81,14 @@ impl Session {
         }
     }
 
+    /// What was dictated into WhatsApp and still stands there.
+    pub fn chat_text(&self) -> Option<String> {
+        match &self.sink {
+            Sink::Keys(k) if k.stars && !k.buf.is_empty() => Some(k.buf.iter().collect()),
+            _ => None,
+        }
+    }
+
     pub fn is_mail(&self) -> bool {
         matches!(&self.sink, Sink::Word(d) if d.mail)
     }

@@ -1419,6 +1419,20 @@ pub fn spoken_answer(text: &str) -> Option<bool> {
     }
 }
 
+/// "Ja, senden", "Nein, nicht": the answer to a question, and no request
+/// when none is open. "Ja gut, dann lösche …" is one.
+pub fn only_answers(text: &str) -> bool {
+    let t = text.to_lowercase();
+    let words: Vec<&str> = t
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.len() <= 3
+        && words
+            .first()
+            .is_some_and(|w| ["ja", "jo", "jap", "yeah", "nein", "nee", "nö"].contains(w))
+}
+
 pub fn confirm_text(summary: &str) -> String {
     let mut s = named_click(summary)
         .or_else(|| return_in_field(summary))
@@ -1506,6 +1520,8 @@ mod tests {
             q("In den Papierkorb legen: C:\\Users\\x\\Desktop\\a b.txt"),
             "Soll ich die Datei a b.txt in den Papierkorb legen?"
         );
+        assert!(only_answers("Ja, senden.") && only_answers("Nein.") && only_answers("Ja, bitte senden"));
+        assert!(!only_answers("Ja gut, dann lösche die Datei") && !only_answers("Senden") && !only_answers(""));
         for yes in ["Я.", "Yeah.", "Ja.", "Ja, bitte!", "Ja, mach das.", "Okay, ja"] {
             assert_eq!(spoken_answer(yes), Some(true), "{yes}");
         }

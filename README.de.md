@@ -159,6 +159,7 @@ Das Gehirn (Python) ist im Setup enthalten. Für das Startwort lädt Windive ein
 
 | Version | Was dazukam |
 |---|---|
+| **0.10.8** | Ein gesprochenes „Ja“ oder „Ja, senden“ zählt bei jeder offenen Rückfrage, auch direkt nach einem Diktat; ohne offene Frage wird es nie mehr in ein anderes Programm getippt; „Sende die Nachricht in WhatsApp an Anna ab“ sendet den Text, der schon dasteht; steht noch etwas im Feld, fragt Windive, ob es das ersetzen soll |
 | **0.10.7** | „Darf ich deine Maus und Tastatur benutzen?“ lässt sich mit „Ja“ oder „Nein“ per Stimme beantworten, und ein Ja merkt sich Windive, statt bei jedem Live-Start neu zu fragen (im Menü zurückzunehmen) |
 | **0.10.6** | Beim Diktieren in WhatsApp gelten „Die Nachricht senden“, „Sende die Nachricht an Anna ab“, „Die Nachricht löschen“ und „Neue Nachricht“ als Befehl und landen nicht mehr im Text, auch mit Sprechpause oder direkt hinter dem Text; „Hallo, du!“ bleibt im Chat, wie du es sagst |
 | **0.10.5** | „Schreibe eine Nachricht an Anna mit dem Text …“ sendet nur noch den Text selbst, ohne „dem Text“ davor; ebenso bei „mit folgenden Worten“, „und schreib ihr“ und „folgendes“; nach „an Anna:“ geht kein erstes Wort mehr verloren |

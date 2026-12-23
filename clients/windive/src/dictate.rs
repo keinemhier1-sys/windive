@@ -181,6 +181,11 @@ pub fn is_command(text: &str) -> bool {
 /// typed into the chat (23.12.2026). Only for chats and mails: in a letter
 /// "neue Nachricht" is text. Counts only when nothing else is said.
 pub fn message_order(text: &str) -> Option<Op> {
+    message_order_to(text).map(|o| o.0)
+}
+
+/// The order and whom it names ("an Tom"), in small letters.
+pub fn message_order_to(text: &str) -> Option<(Op, Option<String>)> {
     const SMALL_TALK: [&str; 13] = [
         "bitte", "okay", "ok", "und", "jetzt", "so", "ja", "gut", "dann", "nun", "mal", "eben", "noch",
     ];
@@ -200,18 +205,37 @@ pub fn message_order(text: &str) -> Option<Op> {
     ]
     .contains(&w.join(" ").as_str())
     {
-        return Some(Op::Delete(What::All));
+        return Some((Op::Delete(What::All), None));
+    }
+    // "Sende die Nachricht in WhatsApp an Tom ab": the place says nothing new.
+    while let Some(i) = w
+        .windows(2)
+        .position(|p| ["in", "auf", "per", "über", "bei"].contains(&p[0]) && p[1] == "whatsapp")
+    {
+        w.drain(i..i + 2);
+        w.push("whatsapp");
     }
     const THING: [&str; 5] = ["nachricht", "whatsapp", "text", "mail", "email"];
     // "… an Tom ab": to whom is shown in the question before sending.
+    let mut to = None;
     if let Some(i) = w.iter().position(|w| *w == "an")
         && w[..i].iter().any(|w| THING.contains(w))
     {
-        let name = w.len() - i - 1 - usize::from(w.last() == Some(&"ab"));
+        const VERBS: [&str; 7] = [
+            "ab",
+            "whatsapp",
+            "senden",
+            "absenden",
+            "abschicken",
+            "schicken",
+            "löschen",
+        ];
+        let name = w[i + 1..].iter().take_while(|w| !VERBS.contains(w)).count();
         if !(1..=4).contains(&name) {
             return None;
         }
-        w.drain(i..=i + name);
+        let said: Vec<&str> = w.drain(i..=i + name).skip(1).collect();
+        to = Some(said.join(" "));
     }
     let thing = w.iter().any(|w| THING.contains(w));
     let (mut order, mut whole, mut away, mut bare) = (None, false, false, false);
@@ -233,10 +257,12 @@ pub fn message_order(text: &str) -> Option<Op> {
             _ => return None,
         }
     }
-    match order? {
-        Op::Send => (thing || away || !bare || w.contains(&"das")).then_some(Op::Send),
-        o => (thing || whole).then_some(o),
-    }
+    let order = order?;
+    let clear = match order {
+        Op::Send => thing || away || !bare || w.contains(&"das"),
+        _ => thing || whole,
+    };
+    clear.then_some((order, to))
 }
 
 /// What an utterance in a chat asks for: an order may also stand before or
@@ -1621,6 +1647,9 @@ mod tests {
             "Sende die Nachricht ab.",
             "Sende die Nachricht an Tom ab.",
             "Schick die Nachricht an Anna Beispiel.",
+            "Sende die Nachricht in WhatsApp an Tom ab.",
+            "Die Nachricht an Tom auf WhatsApp absenden.",
+            "Ja, senden.",
             "Nachricht absenden",
             "Okay, dann schick das jetzt ab.",
             "Schick ab!",
@@ -1645,6 +1674,7 @@ mod tests {
             "Hallo Tom, du Vogel!",
             "Ich sende dir die Nachricht morgen.",
             "Schick mir die Nachricht.",
+            "Schick eine Nachricht an Tom.",
             "Sende",
             "Die Nachricht.",
             "Hast du die Nachricht gelöscht?",

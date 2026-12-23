@@ -160,6 +160,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.10.8** | A spoken "Ja" or "Ja, senden" counts for every open question, also right after a dictation; without an open question it is never typed into another program; "Sende die Nachricht in WhatsApp an Anna ab" sends the text already there; if something still stands in the field, Windive asks whether to replace it |
 | **0.10.7** | "May I use your mouse and keyboard?" can be answered by voice, and Windive keeps a yes instead of asking again at every start of Live (the menu takes it back) |
 | **0.10.6** | While dictating into WhatsApp, "Die Nachricht senden", "Sende die Nachricht an Anna ab", "Die Nachricht löschen" and "Neue Nachricht" are orders and no longer end up in the text, also with a pause in between or right behind the text; "Hallo, du!" stays as said in a chat |
 | **0.10.5** | "Schreibe eine Nachricht an Anna mit dem Text …" sends only the text itself, without "dem Text" in front; likewise for "mit folgenden Worten", "und schreib ihr" and "folgendes"; no first word is lost after "an Anna:" |
