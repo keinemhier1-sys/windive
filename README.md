@@ -160,6 +160,7 @@ The brain (Python) ships inside the installer. For the wake word, Windive downlo
 
 | Version | Added |
 |---|---|
+| **0.10.7** | "May I use your mouse and keyboard?" can be answered by voice, and Windive keeps a yes instead of asking again at every start of Live (the menu takes it back) |
 | **0.10.6** | While dictating into WhatsApp, "Die Nachricht senden", "Sende die Nachricht an Anna ab", "Die Nachricht löschen" and "Neue Nachricht" are orders and no longer end up in the text, also with a pause in between or right behind the text; "Hallo, du!" stays as said in a chat |
 | **0.10.5** | "Schreibe eine Nachricht an Anna mit dem Text …" sends only the text itself, without "dem Text" in front; likewise for "mit folgenden Worten", "und schreib ihr" and "folgendes"; no first word is lost after "an Anna:" |
 | **0.10.4** | More exact speech recognition on the graphics card (menu, offline, about half a second a sentence); a quick "Ja" or "Nein" counts while the question is still being read; "Schreibe eine Nachricht an Anna, bin gleich da" in one sentence; "Schreibe: …" and "Fragezeichen" understood in dictation |

@@ -98,6 +98,8 @@ const WM_RUN_TEXT: u32 = WM_APP + 13;
 const WM_REMIND: u32 = WM_APP + 14;
 /// Keep listening without the wake word from now, if that is switched on.
 const WM_FOLLOW_ON: u32 = WM_APP + 15;
+/// The answer to `ask_drive` (wparam 1 = yes) and what waited for it.
+const WM_DRIVE_ASKED: u32 = WM_APP + 16;
 
 /// The last request that ran as a task, for "nochmal".
 static LAST_TASK: Mutex<Option<String>> = Mutex::new(None);
@@ -122,6 +124,7 @@ const ID_AI: usize = 40;
 const ID_UPDATES: usize = 31;
 const ID_INSTALL_UPDATE: usize = 32;
 const ID_LOCAL_STT: usize = 33;
+const ID_DRIVE_OK: usize = 34;
 const ID_EXACT_STT: usize = 60;
 /// A newer release on GitHub ("v0.4.0"), found at start.
 static UPDATE: Mutex<Option<String>> = Mutex::new(None);
@@ -1399,6 +1402,11 @@ fn tray_menu(main: HWND) {
             ID_DUCK,
             "Andere Programme leiser, solange ich zuhöre",
             settings::duck_on(),
+        );
+        item(
+            ID_DRIVE_OK,
+            "Maus und Tastatur ohne Nachfrage (Live, Steuern)",
+            settings::drive_ok(),
         );
         item(ID_COMPANION, "Begleiter „Windi“ zeigen", settings::companion_on());
         item(ID_SPEAK, "Antworten vorlesen", settings::speak_on());
@@ -3423,18 +3431,17 @@ const LIVE_SECONDS: u64 = 15 * 60;
 /// Live mode: the talk key starts an always-on voice-and-screen session,
 /// pressed again it ends it.
 fn toggle_live(main: HWND) {
-    use std::sync::atomic::Ordering::Relaxed;
     if live_running() {
         steer(Steer::Stop);
         set_label_text("Live wird beendet …");
         return;
     }
     let keys = keys();
-    let Some((spec, label)) = task::live_provider(|n| keys.iter().any(|(m, _)| *m == n)) else {
+    if task::live_provider(|n| keys.iter().any(|(m, _)| *m == n)).is_none() {
         show_popup();
         append("Live braucht einen Gemini- oder OpenAI-Schlüssel (Menü am Symbol: Einrichtung …).");
         return;
-    };
+    }
     let (busy, mode) = {
         let s = state();
         (s.busy, s.mode)
@@ -3443,26 +3450,39 @@ fn toggle_live(main: HWND) {
         append("Erst den laufenden Auftrag beenden (Esc Esc), dann Live starten.");
         return;
     }
+    // Handeln clicks only inside a bound window and cannot start programs
+    // (open only restores the bound app), so Live asked to "open the
+    // calculator" pressed the Windows key and was refused over and over
+    // (18.12.2026, headset test). Live in Handeln therefore uses the real
+    // mouse and keyboard, as Steuern does, after a yes to that.
+    if mode != Mode::Background {
+        go_live(main, mode);
+    } else if settings::drive_ok() {
+        go_live(main, Mode::Drive);
+    } else {
+        ask_drive(main, THEN_LIVE);
+    }
+}
+
+/// Starts the live session.
+fn go_live(main: HWND, mode: Mode) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let keys = keys();
+    let Some((spec, label)) = task::live_provider(|n| keys.iter().any(|(m, _)| *m == n)) else {
+        return;
+    };
     // Live sees the whole screen. It used to take the remembered target
     // app, so it saw only that window and every click elsewhere came back
     // refused (18.12.2026: a weather question ended in "something with the
-    // browser does not work"). Handeln clicks only inside a bound window and
-    // cannot start programs (open only restores the bound app), so Live
-    // asked to "open the calculator" pressed the Windows key and was refused
-    // over and over (18.12.2026, headset test). Live in Handeln therefore
-    // asks once to use the real mouse and keyboard, as Steuern does.
+    // browser does not work").
     let target: Option<String> = None;
-    let mode = if mode == Mode::Background {
-        if drive_consent() {
-            append("🖱 Live arbeitet mit echter Maus und Tastatur. Maus bewegen unterbricht, Esc Esc stoppt.");
-            Mode::Drive
-        } else {
-            append("Live redet, sieht und sucht – klicken und öffnen kann es so nicht.");
-            Mode::Background
+    match mode {
+        Mode::Drive => {
+            append("🖱 Live arbeitet mit echter Maus und Tastatur. Maus bewegen unterbricht, Esc Esc stoppt.")
         }
-    } else {
-        mode
-    };
+        Mode::Background => append("Live redet, sieht und sucht – klicken und öffnen kann es so nicht."),
+        _ => {}
+    }
     LIVE_RUNNING.store(true, Relaxed);
     state().busy = true;
     show_popup();
@@ -3726,32 +3746,46 @@ fn chatter(text: &str, out: &dyn Fn(String)) {
     }
 }
 
-/// Drive mode moves the real pointer and presses real keys. Asked each time
-/// it is picked; it is never remembered across starts (settings.rs).
-fn drive_consent() -> bool {
-    let text = wide(
-        "Im Modus „Steuern“ benutzt Windive deine echte Maus und Tastatur, wie ein Mensch.          Damit gehen auch Tastenkürzel wie Strg+L.
-
-         • Während ein Auftrag läuft: Maus und Tastatur nicht anfassen.
-         • Bewegst du die Maus oder tippst, hört Windive sofort auf.
-         • Esc zweimal schnell stoppt alles.
-         • Senden, Löschen, Bezahlen fragt Windive weiterhin vorher.
-
-         Diese Steuerung ist in Freefall für Windows neu und noch kaum erprobt.
-
-         Steuern einschalten?",
-    );
-    // SAFETY: NUL-terminated strings for the call.
-    let answer = unsafe {
-        MessageBoxW(
-            None,
-            PCWSTR(text.as_ptr()),
-            w!("Windive: Maus und Tastatur übernehmen?"),
-            MB_YESNO | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND | MB_DEFBUTTON2,
-        )
-    };
-    answer == IDYES
+/// Drive mode moves the real pointer and presses real keys: asked before the
+/// first time, as every other question with an answer by voice, and a yes is
+/// kept. Asked at every start of Live it was a silent box in the way of each
+/// "Hey Windy" (23.12.2026). The menu takes the yes back.
+/// `then` runs through WM_DRIVE_ASKED; the wake listener on this thread has
+/// to go on hearing, so the question waits on a thread of its own.
+fn ask_drive(main: HWND, then: usize) {
+    state().busy = true;
+    show_popup();
+    refresh_label();
+    let main = main.0 as isize;
+    std::thread::spawn(move || {
+        let yes = ask_own(DRIVE_QUESTION);
+        if yes {
+            settings::set_drive_ok(true);
+        }
+        // SAFETY: plain post to the main window.
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd(main)),
+                WM_DRIVE_ASKED,
+                WPARAM(usize::from(yes)),
+                LPARAM(then as isize),
+            );
+        }
+    });
 }
+
+const DRIVE_QUESTION: &str = "Darf ich deine Maus und Tastatur benutzen?
+
+• Während ein Auftrag läuft: Maus und Tastatur nicht anfassen.
+• Bewegst du die Maus oder tippst, höre ich sofort auf.
+• Esc zweimal schnell stoppt alles.
+• Vor Senden, Löschen und Bezahlen frage ich weiterhin.
+
+Ein Ja merke ich mir. Zurücknehmen: Menü am Symbol, „Maus und Tastatur ohne Nachfrage“.";
+
+/// What waited for the answer to `ask_drive`.
+const THEN_MODE: usize = 0;
+const THEN_LIVE: usize = 1;
 
 unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -3816,10 +3850,13 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 ID_ACT => set_mode(Mode::Background),
                 ID_GUIDE => set_mode(Mode::Guide),
                 ID_DRIVE => {
-                    if drive_consent() {
+                    if settings::drive_ok() {
                         set_mode(Mode::Drive);
+                    } else if !state().busy {
+                        ask_drive(h, THEN_MODE);
                     }
                 }
+                ID_DRIVE_OK => settings::set_drive_ok(!settings::drive_ok()),
                 ID_SETUP => open_setup(h),
                 ID_KEYWORD => start_enroll(h),
                 ID_DUCK => {
@@ -4001,6 +4038,17 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         e.follow(FOLLOW);
                     }
                 });
+            }
+            LRESULT(0)
+        }
+        WM_DRIVE_ASKED => {
+            state().busy = false;
+            refresh_label();
+            let yes = wp.0 == 1;
+            if lp.0 as usize == THEN_LIVE {
+                go_live(h, if yes { Mode::Drive } else { Mode::Background });
+            } else if yes {
+                set_mode(Mode::Drive);
             }
             LRESULT(0)
         }

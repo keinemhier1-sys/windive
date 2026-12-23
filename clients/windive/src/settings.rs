@@ -130,6 +130,16 @@ pub fn set_keyword_text(text: &str) {
     set("keyword_text", one_line.trim());
 }
 
+/// The user has said yes to the real mouse and keyboard; asked again until
+/// then. Only this exact line counts.
+pub fn drive_ok() -> bool {
+    read().lines().any(|l| l.trim() == "drive_ok=on")
+}
+
+pub fn set_drive_ok(on: bool) {
+    set("drive_ok", if on { "on" } else { "off" });
+}
+
 /// Other apps' sound quieter while Windive listens (on unless switched off).
 pub fn duck_on() -> bool {
     !read().lines().any(|l| l.trim() == "duck=off")
