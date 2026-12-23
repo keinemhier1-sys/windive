@@ -594,11 +594,38 @@ pub fn run(what: Chat, c: &Ctx) -> Res<Option<HWND>> {
 pub fn send_open(c: &Ctx) -> Res<bool> {
     let w = open()?;
     let (n, e) = w.field().ok_or("In WhatsApp ist kein Chat offen.")?;
-    let text = typed(&e);
+    // The last words may still be on their way into the field.
+    let mut text = typed(&e);
+    let _ = wait(3_000, || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let now = typed(&e);
+        let still = now == text;
+        text = now;
+        still.then_some(())
+    });
     if text.is_empty() || is_hint(&text) {
         return Err(format!("Bei {n} steht nichts im Feld."));
     }
     w.send(&n, &text, c)
+}
+
+/// Empties the message field of the open chat.
+pub fn clear_open() -> Res<()> {
+    let w = open()?;
+    let (n, e) = w.field().ok_or("In WhatsApp ist kein Chat offen.")?;
+    let empty = || typed(&e).is_empty() || is_hint(&typed(&e));
+    if empty() {
+        return Ok(());
+    }
+    w.fill(&e, "")?;
+    wait(1_500, || empty().then_some(())).ok_or(format!("Der Text bei {n} ließ sich nicht löschen."))
+}
+
+/// What stands in the message field of the open chat.
+#[cfg(test)]
+pub fn draft() -> Res<String> {
+    let (_, e) = open()?.field().ok_or("In WhatsApp ist kein Chat offen.")?;
+    Ok(Some(typed(&e)).filter(|t| !is_hint(t)).unwrap_or_default())
 }
 
 /// The grey words of an empty field.
@@ -748,6 +775,22 @@ mod tests {
 
     /// Types a draft into the chat named in WINDIVE_CHAT and takes it out
     /// again. Never sends.
+    /// Shows what stands in the open chat of WINDIVE_CHAT; with
+    /// WINDIVE_CLEAR=1 it goes. Nothing is sent.
+    #[test]
+    #[ignore = "uses WhatsApp on this desktop"]
+    fn empties_the_open_field() {
+        let to = std::env::var("WINDIVE_CHAT").unwrap();
+        let w = open().unwrap();
+        let (n, e) = wait(8_000, || w.field()).expect("an open chat");
+        assert!(same_person(&to, &n) > 1, "another chat is open");
+        println!("FIELD {:?}", typed(&e));
+        if std::env::var("WINDIVE_CLEAR").is_ok() {
+            clear_open().unwrap();
+            println!("AFTER {:?}", typed(&e));
+        }
+    }
+
     #[test]
     #[ignore = "uses WhatsApp on this desktop"]
     fn a_draft_and_out_again() {

@@ -234,9 +234,13 @@ fn begin(w: Wish, c: &Ctx) -> Option<Session> {
         Ok(s) => {
             let s = s?;
             (c.out)(format!(
-                "✎ Diktat in {}: einfach sprechen. „Neuer Absatz“, „fett an“, „streich das“, „ersetze … durch …“; \
-                 „Diktat Ende“ hört auf.",
-                s.place()
+                "✎ Diktat in {}: einfach sprechen. {} „Diktat Ende“ hört auf.",
+                s.place(),
+                if s.place() == "WhatsApp" {
+                    "„Nachricht senden“, „Nachricht löschen“, „streich das“, „ersetze … durch …“;"
+                } else {
+                    "„Neuer Absatz“, „fett an“, „streich das“, „ersetze … durch …“;"
+                }
             ));
             DICTATING.store(true, Relaxed);
             ui::dictation_began();
@@ -263,7 +267,7 @@ fn aside(text: &str) -> Option<Wish> {
     if !(shows || writes || reads) || w.any(|w| w == "sie") {
         return None;
     }
-    if t.contains("whatsapp") {
+    if t.contains("whatsapp") || first.starts_with("schreib") && t.contains(" nachricht an ") {
         return mail::chat(text, false).map(Wish::Chat);
     }
     match mail::parse(text, false)? {
@@ -331,7 +335,9 @@ fn one(s: &mut Session, text: &str, whole: Option<&str>, c: &Ctx) -> Then {
         }
         return Then::Go;
     }
-    if let Some(w) = aside(text) {
+    if s.order(text).is_none()
+        && let Some(w) = aside(text)
+    {
         (c.out)(format!("> {text}"));
         return Then::Do(w);
     }
@@ -453,6 +459,7 @@ mod tests {
             "Öffne den WhatsApp-Chat mit Anna Beispiel.",
             "Okay, schreib Tom eine WhatsApp.",
             "Schreib Anna auf WhatsApp: Bin da!",
+            "Schreibe eine Nachricht an Anna.",
             "Lies die letzte WhatsApp von Anna vor.",
             "Schreib eine neue Mail an Anna.",
             "Öffne den Posteingang.",

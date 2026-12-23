@@ -85,9 +85,27 @@ impl Session {
         matches!(&self.sink, Sink::Word(d) if d.mail)
     }
 
+    /// An order about the whole message, in a chat or a mail.
+    pub fn order(&self, text: &str) -> Option<Op> {
+        match &self.sink {
+            Sink::Word(d) if d.mail => dictate::message_order(text).filter(|o| *o == Op::Send),
+            Sink::Keys(k) if k.chat => dictate::message_order(text),
+            _ => None,
+        }
+    }
+
+    fn parse(&self, text: &str) -> Vec<Op> {
+        match (&self.sink, self.order(text)) {
+            (_, Some(o)) => vec![o],
+            (Sink::Keys(k), _) if k.chat => dictate::message_ops(text, crate::task::is_browser(&k.app.to_lowercase())),
+            _ => dictate::parse(text),
+        }
+    }
+
     /// The last utterance can still be heard again with the next one.
     pub fn can_join(&self, text: &str) -> bool {
         !self.paused
+            && self.order(text).is_none()
             && self
                 .last
                 .as_ref()
@@ -133,6 +151,21 @@ impl Session {
             (c.out)("Das Dokument ist nicht mehr offen, das Diktat endet.".into());
             return Next::End;
         }
+        // "Die Nachricht …", a pause, "… senden": the first half was typed
+        // as text and goes again.
+        if let Some(l) = &self.last
+            && self.order(text).is_some()
+            && self.order(&format!("{} {text}", l.text)).is_some()
+            && self.still_there(l)
+        {
+            let (s, e) = (l.start, l.end);
+            self.last = None;
+            self.pieces.pop();
+            if let Err(e) = self.put(s, e, "") {
+                (c.out)(format!("⚠ {e}"));
+                return Next::Go;
+            }
+        }
         // "Schreibe: Na du?" gives an order; only the rest is text.
         let joins = self.can_join(text);
         let at = if joins {
@@ -145,7 +178,7 @@ impl Session {
         if text.is_empty() {
             return Next::Go;
         }
-        let alone = dictate::is_command(text);
+        let alone = self.order(text).is_some() || dictate::is_command(text);
         let whole = joined.filter(|_| joins).map(|w| dictate::without_order(w, fresh));
         (c.out)(format!("✎ {text}"));
         let step = !alone;
@@ -154,7 +187,7 @@ impl Session {
         }
         let r = match whole {
             Some(w) => self.rewrite_last(w, c),
-            None => self.run(dictate::parse(text), c),
+            None => self.run(self.parse(text), c),
         };
         if step && let Sink::Word(d) = &self.sink {
             d.end_step();
@@ -167,9 +200,9 @@ impl Session {
 
     fn rewrite_last(&mut self, whole: &str, c: &Ctx) -> Res<Next> {
         let Some(l) = self.last.take() else {
-            return self.run(dictate::parse(whole), c);
+            return self.run(self.parse(whole), c);
         };
-        let ops = dictate::parse(whole);
+        let ops = self.parse(whole);
         if let [Op::Text(t)] = &ops[..] {
             let before = self.before_at(l.start);
             let new = dictate::fit(&before, t);
@@ -310,6 +343,26 @@ impl Session {
                     Sink::Word(d) => d.change(s, e, &change)?,
                     Sink::Keys(k) => k.change(s, e, &change)?,
                 }
+            }
+            // The message: also what stood in the field before.
+            Op::Delete(What::All) if matches!(&self.sink, Sink::Keys(k) if k.chat) => {
+                let Sink::Keys(k) = &mut self.sink else {
+                    return Ok(Next::Go);
+                };
+                if k.buf.len() > 400 && !(c.ask)("Soll ich den ganzen Text löschen?") {
+                    return Ok(Next::Go);
+                }
+                if k.stars {
+                    crate::whatsapp::clear_open()?;
+                    k.keep();
+                    k.buf.clear();
+                    k.ahead.clear();
+                } else {
+                    k.focus()?;
+                    k.replace(0, k.buf.len() as i32, "")?;
+                }
+                self.pieces.clear();
+                (c.out)("🗑 Text gelöscht, sprich einfach neu („rückgängig“ holt ihn zurück).".into());
             }
             Op::Delete(w) => {
                 let (s, e) = self.find(&w)?;
@@ -976,6 +1029,55 @@ mod tests {
             numbered_lines("[0] Hallo,\n\n[2] wir kommen."),
             [(0, "Hallo,".to_string()), (2, "wir kommen.".to_string())]
         );
+    }
+
+    /// Orders about the message in the chat of WINDIVE_CHAT, whose field must
+    /// be empty. Every question is answered with no: nothing is sent.
+    #[test]
+    #[ignore = "uses WhatsApp on this desktop"]
+    fn orders_in_whatsapp() {
+        crate::com::init();
+        let to = std::env::var("WINDIVE_CHAT").unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let c = Ctx {
+            out: &|s| println!("{s}"),
+            say: &|s| println!("» {s}"),
+            ask: &|q| {
+                asked.borrow_mut().push(q.to_string());
+                false
+            },
+            think: &|_| Err("no model".into()),
+        };
+        let page = crate::whatsapp::run(crate::mail::Chat::Open { to, dictate: true }, &c)
+            .unwrap()
+            .unwrap();
+        assert_eq!(crate::whatsapp::draft().unwrap(), "", "a draft of the user's");
+        let mut s = Session::new(page);
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(400));
+        let now = || {
+            pause();
+            crate::whatsapp::draft().unwrap()
+        };
+        let mut seen = Vec::new();
+        for said in [
+            "Hallo, du Vogel!",
+            "Die Nachricht senden.",
+            "Sende die Nachricht ab.",
+            "Die Nachricht",
+            "senden.",
+            "Die Nachricht löschen.",
+            "Neuer Versuch. Nachricht senden.",
+            "Nachricht löschen.",
+        ] {
+            assert_eq!(s.say(said, None, &c), Next::Go);
+            seen.push(now());
+        }
+        crate::whatsapp::clear_open().unwrap();
+        println!("{seen:#?}\n{:#?}", asked.borrow());
+        let v = "Hallo, du Vogel!";
+        assert_eq!(seen[..3], [v, v, v]);
+        assert_eq!(seen[4..], [v, "", "Neuer Versuch.", ""]);
+        assert_eq!(asked.borrow().len(), 4);
     }
 
     /// A whole letter into a Word of its own, on this desktop:

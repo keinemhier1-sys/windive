@@ -114,6 +114,12 @@ pub fn norm(s: &str) -> String {
 /// it is the whole utterance; paragraph marks, "fett an" and punctuation
 /// also in the middle of a sentence.
 pub fn parse(text: &str) -> Vec<Op> {
+    parse_as(text, true)
+}
+
+/// `letter`: a salutation gets its comma and an empty line, a closing its
+/// place. In a chat "Hallo, du Vogel!" stays as said.
+fn parse_as(text: &str, letter: bool) -> Vec<Op> {
     let text = text.trim();
     let low = text.to_lowercase();
     for p in ["wörtlich", "wortwörtlich"] {
@@ -131,7 +137,7 @@ pub fn parse(text: &str) -> Vec<Op> {
     if let Some(ops) = command(text) {
         return ops;
     }
-    if let Some(ops) = letter_parts(text) {
+    if letter && let Some(ops) = letter_parts(text) {
         return ops;
     }
     inline(text)
@@ -168,6 +174,102 @@ pub fn without_order(text: &str, fresh: bool) -> &str {
 /// the words before it).
 pub fn is_command(text: &str) -> bool {
     command(text).is_some()
+}
+
+/// "Die Nachricht senden", "sende die Nachricht an Tom ab", "die Nachricht
+/// löschen", "neue Nachricht": about the message as a whole. They were
+/// typed into the chat (23.12.2026). Only for chats and mails: in a letter
+/// "neue Nachricht" is text. Counts only when nothing else is said.
+pub fn message_order(text: &str) -> Option<Op> {
+    const SMALL_TALK: [&str; 13] = [
+        "bitte", "okay", "ok", "und", "jetzt", "so", "ja", "gut", "dann", "nun", "mal", "eben", "noch",
+    ];
+    let t = norm(text);
+    let mut w: Vec<&str> = t.split(' ').filter(|w| !SMALL_TALK.contains(w)).collect();
+    if [
+        "neue nachricht",
+        "eine neue nachricht",
+        "nochmal neu",
+        "neu anfangen",
+        "nochmal anfangen",
+        "von vorne",
+        "nochmal von vorne",
+        "fang neu an",
+        "fang nochmal an",
+        "fang von vorne an",
+    ]
+    .contains(&w.join(" ").as_str())
+    {
+        return Some(Op::Delete(What::All));
+    }
+    const THING: [&str; 5] = ["nachricht", "whatsapp", "text", "mail", "email"];
+    // "… an Tom ab": to whom is shown in the question before sending.
+    if let Some(i) = w.iter().position(|w| *w == "an")
+        && w[..i].iter().any(|w| THING.contains(w))
+    {
+        let name = w.len() - i - 1 - usize::from(w.last() == Some(&"ab"));
+        if !(1..=4).contains(&name) {
+            return None;
+        }
+        w.drain(i..=i + name);
+    }
+    let thing = w.iter().any(|w| THING.contains(w));
+    let (mut order, mut whole, mut away, mut bare) = (None, false, false, false);
+    for x in &w {
+        match *x {
+            "senden" | "absenden" | "abschicken" | "losschicken" | "rausschicken" | "versenden" | "verschicken"
+            | "schicken" => order = Some(Op::Send),
+            "sende" | "send" | "sendet" | "schick" | "schicke" | "schickt" => {
+                order = Some(Op::Send);
+                bare = true;
+            }
+            "löschen" | "lösche" | "lösch" | "löscht" | "verwerfen" | "verwirf" | "entfernen" | "entferne" => {
+                order = Some(Op::Delete(What::All));
+            }
+            "ab" | "los" | "raus" | "weg" => away = true,
+            "alles" | "ganze" | "ganzen" | "komplette" | "kompletten" => whole = true,
+            "die" | "das" | "den" | "sie" | "es" | "diese" | "diesen" | "wieder" | "nochmal" | "e" => {}
+            x if THING.contains(&x) => {}
+            _ => return None,
+        }
+    }
+    match order? {
+        Op::Send => (thing || away || !bare || w.contains(&"das")).then_some(Op::Send),
+        o => (thing || whole).then_some(o),
+    }
+}
+
+/// What an utterance in a chat asks for: an order may also stand before or
+/// behind the text, as a sentence of its own ("Bin gleich da. Nachricht
+/// senden.").
+/// `letter`: it may also be a mail, as in a browser.
+pub fn message_ops(text: &str, letter: bool) -> Vec<Op> {
+    if let Some(o) = message_order(text) {
+        return vec![o];
+    }
+    let mut rest = text.trim();
+    let (mut first, mut last) = (None, None);
+    if !norm(rest).starts_with("wörtlich") && !norm(rest).starts_with("wortwörtlich") {
+        let ends: Vec<usize> = rest
+            .match_indices(['.', '!', '?'])
+            .map(|(i, _)| i + 1)
+            .filter(|i| rest[*i..].starts_with(' '))
+            .collect();
+        if let Some(i) = ends.last()
+            && message_order(&rest[*i..]) == Some(Op::Send)
+        {
+            last = Some(Op::Send);
+            rest = rest[..*i].trim();
+        }
+        if let Some(i) = ends.first()
+            && *i < rest.len()
+            && let Some(o @ Op::Delete(_)) = message_order(&rest[..*i])
+        {
+            first = Some(o);
+            rest = rest[*i..].trim();
+        }
+    }
+    first.into_iter().chain(parse_as(rest, letter)).chain(last).collect()
 }
 
 /// Whether `text` may go on the sentence `last`, so that the two are worth
@@ -1509,6 +1611,65 @@ mod tests {
         assert!(continues("Wir kommen morgen.", "Um drei Uhr."));
         assert!(!continues("Wir kommen morgen.", "Danach essen wir."));
         assert!(!continues("Haben Sie Fragen", "Mit freundlichen Grüßen."));
+    }
+
+    #[test]
+    fn orders_about_the_message() {
+        // As they were said and typed instead (23.12.2026).
+        for t in [
+            "Die Nachricht senden.",
+            "Sende die Nachricht ab.",
+            "Sende die Nachricht an Tom ab.",
+            "Schick die Nachricht an Anna Beispiel.",
+            "Nachricht absenden",
+            "Okay, dann schick das jetzt ab.",
+            "Schick ab!",
+            "WhatsApp senden",
+            "Bitte die E-Mail abschicken.",
+            "Senden.",
+        ] {
+            assert_eq!(message_order(t), Some(Op::Send), "{t}");
+        }
+        for t in [
+            "Die Nachricht löschen.",
+            "Nachricht löschen.",
+            "Die Nachricht senden löschen.",
+            "Lösche den ganzen Text.",
+            "Alles löschen",
+            "Neue Nachricht.",
+            "Nochmal von vorne.",
+        ] {
+            assert_eq!(message_order(t), Some(Delete(What::All)), "{t}");
+        }
+        for t in [
+            "Hallo Tom, du Vogel!",
+            "Ich sende dir die Nachricht morgen.",
+            "Schick mir die Nachricht.",
+            "Sende",
+            "Die Nachricht.",
+            "Hast du die Nachricht gelöscht?",
+            "Kannst du das löschen?",
+            "Lösche das Wort Text",
+            "Lösche den letzten Satz",
+            "Das löschen",
+            "Neue Nachricht von Anna.",
+            "Ab.",
+            "",
+        ] {
+            assert_eq!(message_order(t), None, "{t}");
+        }
+        let message_ops = |t: &str| message_ops(t, false);
+        assert_eq!(message_ops("Hallo, du Vogel!"), [t("Hallo, du Vogel!")]);
+        assert_eq!(
+            message_ops("Bin gleich da. Nachricht senden."),
+            [t("Bin gleich da."), Send]
+        );
+        assert_eq!(
+            message_ops("Neue Nachricht. Hallo Tom, du Vogel. Aufstehen."),
+            [Delete(What::All), t("Hallo Tom, du Vogel. Aufstehen.")]
+        );
+        assert_eq!(message_ops("Hallo Tom, du Vogel!"), [t("Hallo Tom, du Vogel!")]);
+        assert_eq!(message_ops("Wörtlich: Nachricht senden."), [t("Nachricht senden.")]);
     }
 
     #[test]
