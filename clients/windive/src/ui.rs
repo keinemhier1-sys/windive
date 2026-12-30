@@ -3810,6 +3810,7 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         WM_ENDSESSION => {
             if wp.0 != 0 {
                 crate::act::let_go_everything();
+                crate::duck::quit();
             }
             LRESULT(0)
         }
@@ -3950,6 +3951,7 @@ unsafe extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 ID_INSTALL_UPDATE => install_update(h),
                 ID_QUIT => {
                     crate::act::let_go_everything();
+                    crate::duck::quit();
                     unsafe { PostQuitMessage(0) }
                 }
                 _ => {}
